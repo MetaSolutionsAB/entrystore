@@ -76,6 +76,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -187,6 +188,25 @@ public class SolrSearchIndex implements SearchIndex {
 	 * while this queue's or the delete queue's monitor is held.
 	 */
 	private final Cache<URI, SolrInputDocument> postQueue = Caffeine.newBuilder().build();
+
+	/**
+	 * The project types of the contexts whose entries the current batch or context reindex has built documents of,
+	 * by context resource URI, so that the context's graph is read once and not for every entry. Unbound when a
+	 * single document is built. A changed project type reindexes the context, see
+	 * {@link #submitContextForDelayedReindex(URI)}.
+	 */
+	private static final ScopedValue<Map<URI, String>> PROJECT_TYPES = ScopedValue.newInstance();
+
+	/** Cached in {@link #PROJECT_TYPES} for a context without a project type. */
+	private static final String NO_PROJECT_TYPE = "";
+
+	private final IRI projectTypePredicate;
+
+	/**
+	 * The regular contexts, which a related property marked as global is resolved in; null until first used and
+	 * after a context entry was posted or removed.
+	 */
+	private volatile Set<Context> globalRegularContexts;
 
 	/** Consecutive failed builds per entry on the submitter; guarded by the submission queue's monitor. */
 	private final Map<URI, Integer> buildAttempts = new HashMap<>();
@@ -528,12 +548,12 @@ public class SolrSearchIndex implements SearchIndex {
 			URI currentUser = pm.getAuthenticatedUserURI();
 			try {
 				pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
-				drained.forEach((entryURI, queued) -> {
+				ScopedValue.where(PROJECT_TYPES, new HashMap<>()).run(() -> drained.forEach((entryURI, queued) -> {
 					SolrInputDocument document = queued == BUILD_PENDING ? buildPendingDocument(entryURI) : queued;
 					if (document != null) {
 						batch.put(entryURI, document);
 					}
-				});
+				}));
 				return batch;
 			} catch (Throwable t) {
 				// An Error must not leave the drained entries in flight forever
@@ -719,6 +739,7 @@ public class SolrSearchIndex implements SearchIndex {
 		extractFulltext = rm.getConfiguration().getBoolean(Settings.SOLR_EXTRACT_FULLTEXT, false);
 		related = rm.getConfiguration().getBoolean(Settings.SOLR_RELATED, false);
 		defaultSortLang = rm.getConfiguration().getString(Settings.SOLR_DEFAULT_SORTING_LANG);
+		projectTypePredicate = valueFactory.createIRI("http://entryscape.com/terms/projectType");
 		commitWithin = rm.getConfiguration().getInt(Settings.SOLR_COMMIT_WITHIN, SOLR_COMMIT_WITHIN_DEFAULT);
 		commitWithinMax = rm.getConfiguration().getInt(Settings.SOLR_COMMIT_WITHIN_MAX, SOLR_COMMIT_WITHIN_MAX_DEFAULT);
 		if (related) {
@@ -1062,7 +1083,8 @@ public class SolrSearchIndex implements SearchIndex {
 		URI currentUser = pm.getAuthenticatedUserURI();
 		try {
 			pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
-			ContextPostResult posted = postContextEntriesToQueue(contextURI);
+			ContextPostResult posted = ScopedValue.where(PROJECT_TYPES, new HashMap<>())
+					.call(() -> postContextEntriesToQueue(contextURI));
 			switch (posted.outcome()) {
 				case COMPLETED -> log.info("Finished Solr reindexing of context {}, took {} ms; the Solr submission"
 						+ " queue may still contain yet to be processed documents",
@@ -1688,27 +1710,9 @@ public class SolrSearchIndex implements SearchIndex {
 			log.warn("Local metadata URI of entry is null: {}", entry.getEntryURI());
 		}
 
-		// project type
-		// FIXME this can be optimized by not checking the context for every single indexed entry, perhaps we can
-		// remember the context status for a limited amount of time instead of fetching and querying the context graph
-		// every time
-		Model graphWithProjectType;
-		URI resourceUriForProjectType;
-		if (GraphType.Context.equals(entry.getGraphType())) {
-			graphWithProjectType = entryGraph;
-			resourceUriForProjectType = resourceURI;
-		} else {
-			Entry contextEntry = entry.getContext().getEntry();
-			graphWithProjectType = contextEntry.getGraph();
-			resourceUriForProjectType = contextEntry.getResourceURI();
-		}
-
-		for (String projectTypeURI : EntryUtil.getResourceValues(
-				graphWithProjectType,
-				resourceUriForProjectType,
-				Collections.singleton(valueFactory.createIRI("http://entryscape.com/terms/projectType")))) {
-			doc.setField("projectType", projectTypeURI);
-			break; // we only need the first match
+		String projectType = resolveProjectType(entry, entryGraph, resourceURI);
+		if (projectType != null) {
+			doc.setField("projectType", projectType);
 		}
 
 		// creator
@@ -1948,20 +1952,7 @@ public class SolrSearchIndex implements SearchIndex {
 			throw new IllegalArgumentException("Neither SolrInputDocument nor Entry must be null");
 		}
 
-		Set<Context> contexts = new HashSet<>();
-		if (relatedContainsGlobal) {
-			// TODO there is room for optimization, the contexts are loaded now once per indexed entry.
-			//  possible solution: provide getter method and load only if set is null; set to null when there are
-			//  relevant changes, e.g. context removed or added (ContextManager needs to tell SolrSearchIndex that
-			//  contexts have changed)
-			ContextManager cm = entry.getRepositoryManager().getContextManager();
-			for (URI contextURI : cm.getEntries()) {
-				Context c = cm.getContext(contextURI);
-				if (c instanceof RegularContext) {
-					contexts.add(c);
-				}
-			}
-		}
+		Set<Context> contexts = relatedContainsGlobal ? globalRegularContexts() : Set.of();
 
 		Set<Entry> relatedEntries = new HashSet<>();
 		for (IRI relProp : relatedProperties.keySet()) {
@@ -2008,11 +1999,56 @@ public class SolrSearchIndex implements SearchIndex {
 	}
 
 	/**
+	 * The project type of the entry's context, or of the entry itself if it is a context, which is read from its own
+	 * graph and not cached.
+	 */
+	private String resolveProjectType(Entry entry, Model entryGraph, URI resourceURI) {
+		if (GraphType.Context.equals(entry.getGraphType())) {
+			return firstProjectType(entryGraph, resourceURI);
+		}
+		Entry contextEntry = entry.getContext().getEntry();
+		URI contextResourceURI = contextEntry.getResourceURI();
+		if (!PROJECT_TYPES.isBound()) {
+			return firstProjectType(contextEntry.getGraph(), contextResourceURI);
+		}
+		String projectType = PROJECT_TYPES.get().computeIfAbsent(contextResourceURI,
+				uri -> Objects.requireNonNullElse(firstProjectType(contextEntry.getGraph(), uri), NO_PROJECT_TYPE));
+		return NO_PROJECT_TYPE.equals(projectType) ? null : projectType;
+	}
+
+	private String firstProjectType(Model graph, URI resourceURI) {
+		List<String> projectTypes = EntryUtil.getResourceValues(graph, resourceURI,
+				Collections.singleton(projectTypePredicate));
+		return projectTypes.isEmpty() ? null : projectTypes.getFirst();
+	}
+
+	private Set<Context> globalRegularContexts() {
+		Set<Context> contexts = globalRegularContexts;
+		if (contexts == null) {
+			ContextManager cm = rm.getContextManager();
+			contexts = cm.getEntries().stream()
+					.map(uri -> (Context) cm.getContext(uri))
+					.filter(RegularContext.class::isInstance)
+					.collect(Collectors.toUnmodifiableSet());
+			globalRegularContexts = contexts;
+		}
+		return contexts;
+	}
+
+	/** A posted or removed context entry may add or remove a regular context. */
+	private void forgetGlobalRegularContexts(Entry entry) {
+		if (relatedContainsGlobal && GraphType.Context.equals(entry.getGraphType())) {
+			globalRegularContexts = null;
+		}
+	}
+
+	/**
 	 * Queues the entry for indexing without building its document: the caller may hold the repository monitor, so
 	 * the submitter builds it. Queueing supersedes the documents of the entry being built, which may have read the
 	 * entry before the change that is posted here, and drops a pending deletion, as queueing a document does.
 	 */
 	public void postEntry(Entry entry) {
+		forgetGlobalRegularContexts(entry);
 		URI entryURI = entry.getEntryURI();
 		synchronized (postQueue) {
 			// Checked under the monitor that queueing a deletion takes, as in buildAndQueueDocument
@@ -2032,6 +2068,7 @@ public class SolrSearchIndex implements SearchIndex {
 	}
 
 	public void removeEntry(Entry entry) {
+		forgetGlobalRegularContexts(entry);
 		synchronized (postQueue) {
 			queueDeletion(entry.getEntryURI());
 		}
