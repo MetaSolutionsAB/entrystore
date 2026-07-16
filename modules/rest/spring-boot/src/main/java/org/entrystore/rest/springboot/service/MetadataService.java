@@ -82,6 +82,22 @@ public class MetadataService {
 	private final PrincipalManager principalManager;
 	private final MaxResourceSize maxResourceSize;
 
+	/**
+	 * ENTRYSTORE-1087: the conditional-GET fast path answers If-None-Match before loading the
+	 * graph, so it must enforce the same authorization the local-metadata load path does. The
+	 * thrown core AuthorizationException is mapped by AppExceptionHandler (401 for anonymous,
+	 * 403 for authenticated callers).
+	 */
+	public void checkReadMetadataAuthorization(Entry entry) {
+		repositoryManager.getPrincipalManager()
+				.checkAuthenticatedUserAuthorized(entry, PrincipalManager.AccessProperty.ReadMetadata);
+	}
+
+	/** Whether the local-metadata GET of {@code entry} would find a graph rather than answer 404; checks no access. */
+	public boolean hasLocalMetadata(Entry entry) {
+		return getEntryLocalMetadata(entry, null) != null;
+	}
+
 	public MetadataResult getMetadata(Entry entry, MetadataType metadataType, String format, String graphQuery, Integer depth, String recursive, String scope, String revision) {
 
 		if (recursive != null) {
