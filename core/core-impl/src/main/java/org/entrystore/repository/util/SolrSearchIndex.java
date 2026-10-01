@@ -87,6 +87,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -112,9 +113,24 @@ public class SolrSearchIndex implements SearchIndex {
 
 	private static final long REINDEX_QUEUE_POLL_MS = 20;
 
-	private static final int SOLR_COMMIT_WITHIN = 1000;
+	private static final int SOLR_COMMIT_WITHIN_DEFAULT = 1000;
 
-	private static final int SOLR_COMMIT_WITHIN_MAX = 10000;
+	private static final int SOLR_COMMIT_WITHIN_MAX_DEFAULT = 10000;
+
+	/** How long the idle submitter waits for a {@link #signalSubmitter() signal} before it checks the queues anyway. */
+	private static final long IDLE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(10);
+
+	/** Builds the submitter attempts for one entry before dropping it; a failure may be transient contention. */
+	private static final int MAX_BUILD_ATTEMPTS = 3;
+
+	/** How long the startup gate may stay closed over queued work before that is reported. */
+	private static final long GATE_CLOSED_WARN_NANOS = TimeUnit.SECONDS.toNanos(60);
+
+	/**
+	 * Queued in place of a document by {@link #postEntry(Entry)}: the submitter builds the document when it drains
+	 * the entry. Compared by identity and never sent.
+	 */
+	private static final SolrInputDocument BUILD_PENDING = new SolrInputDocument();
 
 	private static final long EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS = 10;
 
@@ -164,12 +180,31 @@ public class SolrSearchIndex implements SearchIndex {
 	private final Thread delayedContextIndexer;
 
 	/**
-	 * Documents waiting for submission, by entry URI. Its monitor also guards {@link #inFlightAdds} and
-	 * {@link #builds}. The lock order is the repository monitor, this queue's monitor, then {@link #deleteQueue}'s.
-	 * Entry writes may post their documents while holding the repository monitor, so nothing that may take it, such
-	 * as building a document or loading an entry, runs while this queue's or the delete queue's monitor is held.
+	 * Entries waiting for submission, each mapped to its document or to {@link #BUILD_PENDING}. Its monitor also
+	 * guards {@link #inFlightAdds}, {@link #builds} and {@link #buildAttempts}. The lock order is the repository
+	 * monitor, this queue's monitor, then {@link #deleteQueue}'s. Entry writes may post their entries while holding
+	 * the repository monitor, so nothing that may take it, such as building a document or loading an entry, runs
+	 * while this queue's or the delete queue's monitor is held.
 	 */
 	private final Cache<URI, SolrInputDocument> postQueue = Caffeine.newBuilder().build();
+
+	/** Consecutive failed builds per entry on the submitter; guarded by the submission queue's monitor. */
+	private final Map<URI, Integer> buildAttempts = new HashMap<>();
+
+	/** Entries the submitter dropped after {@link #MAX_BUILD_ATTEMPTS} failed builds. */
+	private final AtomicLong droppedEntries = new AtomicLong();
+
+	private final int commitWithin;
+
+	private final int commitWithinMax;
+
+	/**
+	 * The submitter loads entries through the ContextManager to build their documents, which races the
+	 * initialization of the repository, so it processes nothing until {@link #markRepositoryInitialized()}.
+	 */
+	private volatile boolean repositoryInitialized;
+
+	private final long constructedAtNanos = System.nanoTime();
 
 	private final int maxReindexQueueSize;
 
@@ -253,6 +288,8 @@ public class SolrSearchIndex implements SearchIndex {
 		private static final long RETRY_DELAY_MS = 2000;
 		private static final long FAILURE_COOLDOWN_MS = 10000;
 
+		private boolean gateClosedWarned;
+
 		@Override
 		public void run() {
 			while (!interrupted()) {
@@ -260,7 +297,7 @@ public class SolrSearchIndex implements SearchIndex {
 					postQueue.cleanUp();
 					boolean batchFailed = false;
 
-					if (postQueue.estimatedSize() > 0 || !deleteQueue.isEmpty()) {
+					if (repositoryInitialized && (postQueue.estimatedSize() > 0 || !deleteQueue.isEmpty())) {
 
 						if (!deleteQueue.isEmpty()) {
 							batchFailed = processDeleteBatch();
@@ -275,7 +312,7 @@ public class SolrSearchIndex implements SearchIndex {
 						}
 
 					} else {
-						sleepOrShutdown(500, "idle wait");
+						awaitSignal();
 					}
 				} catch (ShutdownRequestedException e) {
 					return;
@@ -287,6 +324,36 @@ public class SolrSearchIndex implements SearchIndex {
 						return;
 					}
 				}
+			}
+		}
+
+		/**
+		 * Waits for {@link #signalSubmitter()} or the idle timeout. A signal sent since the last wait ends this one
+		 * at once, so work queued between the check of the queues and the wait is not left waiting.
+		 */
+		private void awaitSignal() {
+			LockSupport.parkNanos(this, IDLE_TIMEOUT_NANOS);
+			if (Thread.interrupted()) {
+				log.info("Solr document submitter got interrupted during idle wait, shutting down");
+				throw new ShutdownRequestedException();
+			}
+			warnIfGateStaysClosed();
+		}
+
+		/**
+		 * Reports, once, queued work that waits because the repository never finished initializing, e.g. because
+		 * the RepositoryManagerImpl constructor threw. Nothing else would show it.
+		 */
+		private void warnIfGateStaysClosed() {
+			if (repositoryInitialized || gateClosedWarned
+					|| System.nanoTime() - constructedAtNanos < GATE_CLOSED_WARN_NANOS) {
+				return;
+			}
+			if (postQueue.estimatedSize() > 0 || !deleteQueue.isEmpty()) {
+				gateClosedWarned = true;
+				log.warn("The repository has not finished initializing after {} s; {} entries to index and {} to delete "
+						+ "are waiting", TimeUnit.NANOSECONDS.toSeconds(GATE_CLOSED_WARN_NANOS),
+						postQueue.estimatedSize(), deleteQueue.size());
 			}
 		}
 
@@ -318,7 +385,7 @@ public class SolrSearchIndex implements SearchIndex {
 				// buckets instead of a deleteByQuery, which blocks concurrent adds and merges.
 				UpdateRequest delReq = new UpdateRequest();
 				delReq.deleteById(deleteBatch.stream().map(URI::toString).toList());
-				delReq.setCommitWithin(SOLR_COMMIT_WITHIN);
+				delReq.setCommitWithin(commitWithin);
 
 				for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
 					try {
@@ -369,9 +436,9 @@ public class SolrSearchIndex implements SearchIndex {
 
 				postQueue.cleanUp();
 				if (postQueue.estimatedSize() > BATCH_SIZE_ADD * 5) {
-					addReq.setCommitWithin(SOLR_COMMIT_WITHIN_MAX);
+					addReq.setCommitWithin(commitWithinMax);
 				} else {
-					addReq.setCommitWithin(SOLR_COMMIT_WITHIN);
+					addReq.setCommitWithin(commitWithin);
 				}
 
 				for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -428,15 +495,18 @@ public class SolrSearchIndex implements SearchIndex {
 		}
 
 		/**
-		 * Drains up to {@link SolrSearchIndex#BATCH_SIZE_ADD} entries from the post queue; they are in flight until
-		 * {@link #settleAdds} or {@link #requeueAdds}.
+		 * Drains up to {@link SolrSearchIndex#BATCH_SIZE_ADD} entries from the post queue and builds the documents
+		 * of those queued without one, here on the submitter thread, so that a writer does not build a document
+		 * while it holds the repository monitor. The drained entries are in flight; those in the returned batch stay
+		 * so until {@link #settleAdds} or {@link #requeueAdds}.
 		 */
 		private Map<URI, SolrInputDocument> drainPostQueue() {
-			Map<URI, SolrInputDocument> batch = new HashMap<>();
+			Map<URI, SolrInputDocument> drained = new HashMap<>();
+			boolean buildPending = false;
 			synchronized (postQueue) {
 				ConcurrentMap<URI, SolrInputDocument> postQueueMap = postQueue.asMap();
 				Iterator<URI> it = postQueueMap.keySet().iterator();
-				while (batch.size() < BATCH_SIZE_ADD && it.hasNext()) {
+				while (drained.size() < BATCH_SIZE_ADD && it.hasNext()) {
 					URI key = it.next();
 					SolrInputDocument doc = postQueueMap.get(key);
 					postQueueMap.remove(key, doc);
@@ -444,11 +514,93 @@ public class SolrSearchIndex implements SearchIndex {
 						log.warn("Value for key {} is null in Solr submit queue", key);
 						continue;
 					}
-					batch.put(key, doc);
+					drained.put(key, doc);
 					inFlightAdds.add(key);
+					buildPending |= doc == BUILD_PENDING;
 				}
 			}
-			return batch;
+			if (!buildPending) {
+				return drained;
+			}
+
+			Map<URI, SolrInputDocument> batch = new HashMap<>();
+			PrincipalManager pm = rm.getPrincipalManager();
+			URI currentUser = pm.getAuthenticatedUserURI();
+			try {
+				pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+				drained.forEach((entryURI, queued) -> {
+					SolrInputDocument document = queued == BUILD_PENDING ? buildPendingDocument(entryURI) : queued;
+					if (document != null) {
+						batch.put(entryURI, document);
+					}
+				});
+				return batch;
+			} catch (Throwable t) {
+				// An Error must not leave the drained entries in flight forever
+				requeueAdds(drained);
+				throw t;
+			} finally {
+				pm.setAuthenticatedUserURI(currentUser);
+			}
+		}
+
+		/**
+		 * Builds the document of an in-flight entry that was queued without one. The build takes a ticket like any
+		 * other, see {@link DocumentBuilds}, so a change or a deletion of the entry queued meanwhile discards it. A
+		 * failed build is queued again up to {@link SolrSearchIndex#MAX_BUILD_ATTEMPTS} times, since on this thread
+		 * it can be transient contention with a writer; after that the entry is dropped, logged and counted.
+		 *
+		 * @return the document, or null if the entry is not sent now, in which case it is no longer in flight
+		 */
+		private SolrInputDocument buildPendingDocument(URI entryURI) {
+			long ticket;
+			synchronized (postQueue) {
+				ticket = builds.begin(entryURI);
+			}
+			SolrInputDocument document = null;
+			Throwable failure = null;
+			try {
+				Entry entry = rm.getContextManager().getEntry(entryURI);
+				if (entry != null && !isDeletedOrInDeletedContext(entry)) {
+					document = constructSolrInputDocument(entry, extractFulltext);
+					if (isDeletedOrInDeletedContext(entry)) {
+						document = null;
+					}
+				}
+			} catch (Exception | StackOverflowError e) {
+				failure = e;
+			} catch (Throwable t) {
+				synchronized (postQueue) {
+					builds.end(entryURI, ticket);
+				}
+				throw t;
+			}
+			synchronized (postQueue) {
+				boolean superseded = builds.end(entryURI, ticket);
+				if (document != null && !superseded) {
+					buildAttempts.remove(entryURI);
+					return document;
+				}
+				inFlightAdds.remove(entryURI);
+				if (failure == null || superseded) {
+					log.debug("Not sending a document of {}: the entry is deleted or was queued again", entryURI);
+					return null;
+				}
+				if (buildAttempts.merge(entryURI, 1, Integer::sum) < MAX_BUILD_ATTEMPTS) {
+					log.info("Building the Solr document of {} failed, trying again: {}", entryURI, failure.toString());
+					synchronized (deleteQueue) {
+						if (!deleteQueue.contains(entryURI)) {
+							postQueue.asMap().putIfAbsent(entryURI, BUILD_PENDING);
+						}
+					}
+				} else {
+					buildAttempts.remove(entryURI);
+					droppedEntries.incrementAndGet();
+					log.warn("Not indexing {}: building its Solr document failed {} times", entryURI,
+							MAX_BUILD_ATTEMPTS, failure);
+				}
+				return null;
+			}
 		}
 
 		/**
@@ -567,6 +719,8 @@ public class SolrSearchIndex implements SearchIndex {
 		extractFulltext = rm.getConfiguration().getBoolean(Settings.SOLR_EXTRACT_FULLTEXT, false);
 		related = rm.getConfiguration().getBoolean(Settings.SOLR_RELATED, false);
 		defaultSortLang = rm.getConfiguration().getString(Settings.SOLR_DEFAULT_SORTING_LANG);
+		commitWithin = rm.getConfiguration().getInt(Settings.SOLR_COMMIT_WITHIN, SOLR_COMMIT_WITHIN_DEFAULT);
+		commitWithinMax = rm.getConfiguration().getInt(Settings.SOLR_COMMIT_WITHIN_MAX, SOLR_COMMIT_WITHIN_MAX_DEFAULT);
 		if (related) {
 			List<String> relPropsSetting = rm.getConfiguration().getStringList(Settings.SOLR_RELATED_PROPERTIES, new ArrayList<>());
 			if (relPropsSetting.isEmpty()) {
@@ -680,7 +834,7 @@ public class SolrSearchIndex implements SearchIndex {
 	public boolean clearSolrIndex(SolrClient solrServer) {
 		UpdateRequest req = new UpdateRequest();
 		req.deleteByQuery("*:*");
-		req.setCommitWithin(SOLR_COMMIT_WITHIN);
+		req.setCommitWithin(commitWithin);
 		try {
 			req.process(solrServer);
 			return true;
@@ -701,6 +855,7 @@ public class SolrSearchIndex implements SearchIndex {
 		Predicate<URI> inContext = entryURI -> entryURI.toString().startsWith(entryURIPrefix);
 		synchronized (postQueue) {
 			postQueue.asMap().keySet().removeIf(inContext);
+			buildAttempts.keySet().removeIf(inContext);
 			inFlightAdds.removeIf(inContext);
 			builds.supersede(inContext);
 		}
@@ -724,7 +879,7 @@ public class SolrSearchIndex implements SearchIndex {
 			deleteQuery += "context:" + ClientUtils.escapeQueryChars(contextURI.toString());
 		}
 		req.deleteByQuery(deleteQuery);
-		req.setCommitWithin(SOLR_COMMIT_WITHIN);
+		req.setCommitWithin(commitWithin);
 		try {
 			req.process(solrServer);
 			return true;
@@ -1089,6 +1244,25 @@ public class SolrSearchIndex implements SearchIndex {
 	public long getPostQueueSize() {
 		postQueue.cleanUp();
 		return postQueue.estimatedSize();
+	}
+
+	/** Wakes the idle submitter. Takes no lock, so it may be called while holding any monitor. */
+	private void signalSubmitter() {
+		LockSupport.unpark(documentSubmitter);
+	}
+
+	/**
+	 * Lets the submitter start. Called by {@link org.entrystore.impl.RepositoryManagerImpl} once entries may be
+	 * loaded from a background thread, see {@link #repositoryInitialized}. Idempotent.
+	 */
+	public void markRepositoryInitialized() {
+		repositoryInitialized = true;
+		signalSubmitter();
+	}
+
+	/** Entries dropped from indexing since startup because building their documents kept failing. */
+	public long getDroppedEntryCount() {
+		return droppedEntries.get();
 	}
 
 	/** Documents Solr has rejected since startup; a growing value means documents are silently missing from the index. */
@@ -1662,18 +1836,10 @@ public class SolrSearchIndex implements SearchIndex {
 		// publicly viewable metadata?
 		boolean guestReadable = false;
 		PrincipalManager pm = entry.getRepositoryManager().getPrincipalManager();
-		URI currentUser = pm.getAuthenticatedUserURI();
 		try {
-			pm.setAuthenticatedUserURI(pm.getGuestUser().getURI());
-			try {
-				pm.checkAuthenticatedUserAuthorized(entry, AccessProperty.ReadMetadata);
-				guestReadable = true;
-			} catch (AuthorizationException ignored) {
-			} catch (IllegalArgumentException iae) {
-				log.warn(iae.getMessage());
-			}
-		} finally {
-			pm.setAuthenticatedUserURI(currentUser);
+			guestReadable = pm.isUserAuthorized(pm.getGuestUser().getURI(), entry, AccessProperty.ReadMetadata);
+		} catch (IllegalArgumentException iae) {
+			log.warn(iae.getMessage());
 		}
 		doc.setField("public", guestReadable);
 
@@ -1841,20 +2007,28 @@ public class SolrSearchIndex implements SearchIndex {
 		return SOLR_DATE_FORMATTER.format(c.toGregorianCalendar().toInstant());
 	}
 
+	/**
+	 * Queues the entry for indexing without building its document: the caller may hold the repository monitor, so
+	 * the submitter builds it. Queueing supersedes the documents of the entry being built, which may have read the
+	 * entry before the change that is posted here, and drops a pending deletion, as queueing a document does.
+	 */
 	public void postEntry(Entry entry) {
-		PrincipalManager pm = entry.getRepositoryManager().getPrincipalManager();
-		URI currentUser = pm.getAuthenticatedUserURI();
-		try {
-			pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
-			URI entryURI = entry.getEntryURI();
-			try {
-				buildAndQueueDocument(entryURI, entry);
-			} catch (Exception e) {
-				log.error("Not indexing {}", entryURI, e);
+		URI entryURI = entry.getEntryURI();
+		synchronized (postQueue) {
+			// Checked under the monitor that queueing a deletion takes, as in buildAndQueueDocument
+			if (isDeletedOrInDeletedContext(entry)) {
+				log.debug("Not adding deleted entry to post queue: {}", entryURI);
+				return;
 			}
-		} finally {
-			pm.setAuthenticatedUserURI(currentUser);
+			log.info("Adding entry to Solr post queue: {}", entryURI);
+			builds.supersede(entryURI::equals);
+			buildAttempts.remove(entryURI);
+			synchronized (deleteQueue) {
+				deleteQueue.remove(entryURI);
+			}
+			postQueue.put(entryURI, BUILD_PENDING);
 		}
+		signalSubmitter();
 	}
 
 	public void removeEntry(Entry entry) {
@@ -1931,6 +2105,7 @@ public class SolrSearchIndex implements SearchIndex {
 			deleteQueue.remove(entryURI);
 		}
 		postQueue.put(entryURI, document);
+		signalSubmitter();
 	}
 
 	/**
@@ -1943,10 +2118,12 @@ public class SolrSearchIndex implements SearchIndex {
 	private void queueDeletion(URI entryURI) {
 		builds.supersede(entryURI::equals);
 		postQueue.invalidate(entryURI);
+		buildAttempts.remove(entryURI);
 		synchronized (deleteQueue) {
 			log.info("Adding entry to Solr delete queue: {}", entryURI);
 			deleteQueue.add(entryURI);
 		}
+		signalSubmitter();
 	}
 
 	/**

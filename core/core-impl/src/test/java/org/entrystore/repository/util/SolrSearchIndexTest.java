@@ -63,6 +63,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.time.Instant;
@@ -85,6 +86,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -95,6 +98,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -152,6 +156,7 @@ public class SolrSearchIndexTest {
 		solrServer = mock(SolrClient.class);
 
 		index = new SolrSearchIndex(rm, solrServer);
+		index.markRepositoryInitialized();
 		index.purgePollMillis = PURGE_POLL_MILLIS;
 
 		Field f = SolrSearchIndex.class.getDeclaredField("reindexing");
@@ -642,46 +647,112 @@ public class SolrSearchIndexTest {
 	}
 
 	@Test
-	public void postEntryBuildsTheDocumentWithoutHoldingTheSubmissionQueueMonitors() throws Exception {
-		stopDocumentSubmitter(); // keeps posted documents in the submission queue
+	public void postEntryQueuesTheEntryWithoutBuildingItsDocument() throws Exception {
+		stopDocumentSubmitter(); // keeps posted entries in the submission queue
 		contextManagerListing();
-		Cache<URI, SolrInputDocument> postQueue = postQueue();
-		Set<URI> deleteQueue = deleteQueue();
-		AtomicBoolean heldAQueueMonitor = new AtomicBoolean();
 		SolrSearchIndex spyIndex = spy(index);
-		doAnswer(invocation -> {
-			heldAQueueMonitor.set(Thread.holdsLock(postQueue) || Thread.holdsLock(deleteQueue));
-			return new SolrInputDocument();
-		}).when(spyIndex).constructSolrInputDocument(any(), anyBoolean());
 
 		spyIndex.postEntry(postableEntry(ENTRY_1_1));
 
-		assertFalse(heldAQueueMonitor.get(),
-				"Building may take the monitor of the store, which entry writes hold while waiting for the queues");
-		assertEquals(Set.of(ENTRY_1_1), postQueue.asMap().keySet());
+		// The caller may hold the monitor of the store, which a build must not be done under
+		verify(spyIndex, never()).constructSolrInputDocument(any(), anyBoolean());
+		assertEquals(Set.of(ENTRY_1_1), postQueue().asMap().keySet());
 	}
 
 	@Test
-	public void postEntryDuringTheBuildOfTheSameEntryKeepsTheNewerDocument() throws Exception {
-		stopDocumentSubmitter(); // keeps posted documents in the submission queue
-		contextManagerListing();
+	public void submitterBuildsThePostedEntrysDocumentWithoutHoldingTheSubmissionQueueMonitors() throws Exception {
+		ContextManager cm = contextManagerListing();
 		Entry entry = postableEntry(ENTRY_1_1);
-		SolrInputDocument olderDocument = new SolrInputDocument();
+		when(cm.getEntry(ENTRY_1_1)).thenReturn(entry);
+		SolrInputDocument document = new SolrInputDocument();
+		AtomicBoolean heldAQueueMonitor = new AtomicBoolean();
+		indexWithStoppedSubmitterBuilding(built -> {
+			try {
+				heldAQueueMonitor.set(Thread.holdsLock(postQueue()) || Thread.holdsLock(deleteQueue()));
+			} catch (Exception e) {
+				throw new IllegalStateException(e);
+			}
+			return document;
+		});
+		index.postEntry(entry);
+
+		Map<URI, SolrInputDocument> batch = drainAndBuild();
+
+		assertFalse(heldAQueueMonitor.get(),
+				"Building may take the monitor of the store, which entry writes hold while waiting for the queues");
+		assertSame(document, batch.get(ENTRY_1_1));
+		assertEquals(Set.of(ENTRY_1_1), inFlightAdds());
+	}
+
+	@Test
+	public void entryPostedWhileTheSubmitterBuildsItsDocumentIsBuiltAgain() throws Exception {
+		ContextManager cm = contextManagerListing();
+		Entry entry = postableEntry(ENTRY_1_1);
+		when(cm.getEntry(ENTRY_1_1)).thenReturn(entry);
 		SolrInputDocument newerDocument = new SolrInputDocument();
 		AtomicInteger builds = new AtomicInteger();
-		SolrSearchIndex spyIndex = spy(index);
-		doAnswer(invocation -> {
+		indexWithStoppedSubmitterBuilding(built -> {
 			if (builds.incrementAndGet() == 1) {
 				// The entry is changed while its document is built, and the change posts it again
-				spyIndex.postEntry(entry);
-				return olderDocument;
+				index.postEntry(entry);
+				return new SolrInputDocument();
 			}
 			return newerDocument;
-		}).when(spyIndex).constructSolrInputDocument(any(), anyBoolean());
+		});
+		index.postEntry(entry);
 
-		spyIndex.postEntry(entry);
+		Map<URI, SolrInputDocument> olderBatch = drainAndBuild();
 
-		assertSame(newerDocument, postQueue().getIfPresent(ENTRY_1_1));
+		assertTrue(olderBatch.isEmpty(), "A document built before the change must not be sent");
+		assertTrue(inFlightAdds().isEmpty());
+		assertEquals(Set.of(ENTRY_1_1), postQueue().asMap().keySet());
+		assertSame(newerDocument, drainAndBuild().get(ENTRY_1_1));
+	}
+
+	@Test
+	public void entryDeletedWhileTheSubmitterBuildsItsDocumentStaysDeleted() throws Exception {
+		ContextManager cm = contextManagerListing();
+		// Not marked as deleted, as another instance of the deleted entry
+		Entry entry = postableEntry(ENTRY_1_1);
+		when(cm.getEntry(ENTRY_1_1)).thenReturn(entry);
+		indexWithStoppedSubmitterBuilding(built -> {
+			index.removeEntry(entry);
+			return new SolrInputDocument();
+		});
+		index.postEntry(entry);
+
+		Map<URI, SolrInputDocument> batch = drainAndBuild();
+
+		assertTrue(batch.isEmpty(), "A document built before the deletion must not be sent after it");
+		assertEquals(List.of(ENTRY_1_1), List.copyOf(deleteQueue()));
+		assertTrue(postQueue().asMap().isEmpty());
+		assertTrue(inFlightAdds().isEmpty());
+	}
+
+	@Test
+	public void entryWhoseBuildKeepsFailingIsRetriedThenDroppedAndCounted() throws Exception {
+		ContextManager cm = contextManagerListing();
+		when(cm.getEntry(ENTRY_1_1)).thenThrow(new IllegalStateException("simulated contention"));
+
+		index.postEntry(postableEntry(ENTRY_1_1));
+
+		verify(cm, timeout(10_000).times(3)).getEntry(ENTRY_1_1);
+		assertTrue(index.waitForQueueDrain());
+		assertEquals(1, index.getDroppedEntryCount());
+		verify(solrServer, never()).request(any(), any());
+	}
+
+	@Test
+	public void submitterBuildsNothingBeforeTheRepositoryIsInitialized() throws Exception {
+		ContextManager cm = contextManagerListing();
+		index.shutdown();
+		index = new SolrSearchIndex(rm, solrServer);
+
+		index.postEntry(postableEntry(ENTRY_1_1));
+
+		verify(cm, after(500).never()).getEntry(ENTRY_1_1);
+		index.markRepositoryInitialized();
+		verify(cm, timeout(10_000).atLeastOnce()).getEntry(ENTRY_1_1);
 	}
 
 	@Test
@@ -705,10 +776,10 @@ public class SolrSearchIndexTest {
 			awaitOrThrow(olderQueued);
 			return newerDocument;
 		}).when(spyIndex).constructSolrInputDocument(any(), anyBoolean());
-		Thread older = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
+		Thread older = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, entry));
 		awaitOrThrow(olderBuilding);
-		// The entry is changed again while the older document is built
-		Thread newer = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
+		// A second build of the entry starts while the older document is built
+		Thread newer = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, entry));
 
 		awaitFinishedWithoutDeadlock(older);
 		assertNotNull(postQueue().getIfPresent(ENTRY_1_1), "The older document is queued while the newer one is built");
@@ -726,28 +797,25 @@ public class SolrSearchIndexTest {
 		when(cm.getEntry(ENTRY_1_1)).thenReturn(entry);
 		resolvableContext(cm, "1", ENTRY_1_1);
 		stubContextEntry(cm, CONTEXT_1, "http://localhost:8181/1");
-		SolrInputDocument updatedDocument = new SolrInputDocument();
+		SolrInputDocument reindexDocument = new SolrInputDocument();
 		CountDownLatch reindexBuilding = new CountDownLatch(1);
 		CountDownLatch updatePosted = new CountDownLatch(1);
-		AtomicInteger builds = new AtomicInteger();
 		SolrSearchIndex spyIndex = spy(index);
 		doAnswer(invocation -> {
-			if (builds.incrementAndGet() == 1) {
-				reindexBuilding.countDown();
-				awaitOrThrow(updatePosted);
-				return new SolrInputDocument();
-			}
-			return updatedDocument;
+			reindexBuilding.countDown();
+			awaitOrThrow(updatePosted);
+			return reindexDocument;
 		}).when(spyIndex).constructSolrInputDocument(any(), anyBoolean());
 		Thread reindex = Thread.ofPlatform().daemon().start(() -> spyIndex.reindexSync(CONTEXT_1));
 		awaitOrThrow(reindexBuilding);
 
-		Thread update = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
-		awaitFinishedOrBlocked(update);
+		spyIndex.postEntry(entry);
 		updatePosted.countDown();
-		awaitFinishedWithoutDeadlock(reindex, update);
+		awaitFinishedWithoutDeadlock(reindex);
 
-		assertSame(updatedDocument, postQueue().getIfPresent(ENTRY_1_1));
+		// The reindex read the entry before the update, so the entry stays queued for a build of its own
+		assertNotNull(postQueue().getIfPresent(ENTRY_1_1));
+		assertNotSame(reindexDocument, postQueue().getIfPresent(ENTRY_1_1));
 		verify(solrServer, after(NO_PURGE_WINDOW_MILLIS).never()).request(any(), any());
 		postQueue().invalidate(ENTRY_1_1); // as the document submitter does when it takes the document
 		verify(solrServer, timeout(10_000)).request(argThat(SolrSearchIndexTest::isDeleteRequest), any());
@@ -762,7 +830,7 @@ public class SolrSearchIndexTest {
 		CountDownLatch building = new CountDownLatch(1);
 		CountDownLatch deleted = new CountDownLatch(1);
 		SolrSearchIndex spyIndex = spyBlockingBuildsUntil(building, deleted);
-		Thread write = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
+		Thread write = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, entry));
 		awaitOrThrow(building);
 
 		Thread deletion = Thread.ofPlatform().daemon().start(() -> index.removeEntry(entry));
@@ -785,7 +853,7 @@ public class SolrSearchIndexTest {
 		CountDownLatch reindexed = new CountDownLatch(1);
 		SolrSearchIndex spyIndex = spyBlockingBuildsUntil(repairBuilding, reindexed);
 		Entry repairedEntry = postableEntry(ENTRY_1_1);
-		Thread repair = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(repairedEntry));
+		Thread repair = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, repairedEntry));
 		awaitOrThrow(repairBuilding);
 
 		Thread reindex = Thread.ofPlatform().daemon().start(() -> index.reindexSync(CONTEXT_1));
@@ -808,8 +876,9 @@ public class SolrSearchIndexTest {
 		CountDownLatch building = new CountDownLatch(2);
 		CountDownLatch contextRemoved = new CountDownLatch(1);
 		SolrSearchIndex spyIndex = spyBlockingBuildsUntil(building, contextRemoved);
-		Thread write = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
-		Thread otherWrite = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entryOfAnotherContext));
+		Thread write = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, entry));
+		Thread otherWrite = Thread.ofPlatform().daemon()
+				.start(() -> buildAndQueueDocument(spyIndex, entryOfAnotherContext));
 		awaitOrThrow(building);
 
 		Thread removal = Thread.ofPlatform().daemon()
@@ -829,7 +898,7 @@ public class SolrSearchIndexTest {
 		SolrSearchIndex spyIndex = spy(index);
 		doThrow(new StackOverflowError()).when(spyIndex).constructSolrInputDocument(any(), anyBoolean());
 
-		assertThrows(StackOverflowError.class, () -> spyIndex.postEntry(entry));
+		assertThrows(StackOverflowError.class, () -> buildAndQueueDocument(spyIndex, entry));
 
 		assertTrue(CompletableFuture.supplyAsync(index::waitForQueueDrain).get(5, TimeUnit.SECONDS));
 	}
@@ -841,7 +910,7 @@ public class SolrSearchIndexTest {
 		CountDownLatch building = new CountDownLatch(1);
 		CountDownLatch built = new CountDownLatch(1);
 		SolrSearchIndex spyIndex = spyBlockingBuildsUntil(building, built);
-		Thread write = Thread.ofPlatform().daemon().start(() -> spyIndex.postEntry(entry));
+		Thread write = Thread.ofPlatform().daemon().start(() -> buildAndQueueDocument(spyIndex, entry));
 		awaitOrThrow(building);
 
 		AtomicBoolean drained = new AtomicBoolean();
@@ -945,6 +1014,7 @@ public class SolrSearchIndexTest {
 		}).when(solrServer).request(any(), any());
 		postQueue().put(ENTRY_1_1, new SolrInputDocument());
 		postQueue().put(ENTRY_1_2, new SolrInputDocument());
+		wakeDocumentSubmitter();
 
 		verify(solrServer, timeout(10_000)).request(argThat(SolrSearchIndexTest::isAddRequest), any());
 		Thread documentSubmitter = documentSubmitter();
@@ -1214,6 +1284,7 @@ public class SolrSearchIndexTest {
 	private SolrSearchIndex indexWithoutDocumentsAndMaxReindexQueueSize(int maxReindexQueueSize) {
 		index.shutdown();
 		index = new SolrSearchIndex(rm, solrServer, maxReindexQueueSize);
+		index.markRepositoryInitialized();
 		index.purgePollMillis = PURGE_POLL_MILLIS;
 		SolrSearchIndex indexWithoutDocuments = spy(index);
 		doReturn(new SolrInputDocument()).when(indexWithoutDocuments).constructSolrInputDocument(any(), anyBoolean());
@@ -1302,6 +1373,10 @@ public class SolrSearchIndexTest {
 				}
 				return null;
 			}).when(solrServer).request(any(), any());
+			// Opened once both documents are queued, so that the submitter takes them in one batch
+			index.shutdown();
+			index = new SolrSearchIndex(rm, solrServer);
+			index.purgePollMillis = PURGE_POLL_MILLIS;
 			SolrSearchIndex indexWithoutDocuments = spy(index);
 			doReturn(new SolrInputDocument()).when(indexWithoutDocuments)
 					.constructSolrInputDocument(any(), anyBoolean());
@@ -1310,6 +1385,7 @@ public class SolrSearchIndexTest {
 			stubContextEntry(cm, CONTEXT_1, "http://localhost:8181/1");
 
 			indexWithoutDocuments.reindexSync(CONTEXT_1);
+			index.markRepositoryInitialized();
 
 			assertTrue(addStarted.await(10, TimeUnit.SECONDS));
 			assertEquals(0, index.getPostQueueSize());
@@ -1652,6 +1728,51 @@ public class SolrSearchIndexTest {
 		return (SolrSearchIndex.SolrInputDocumentSubmitter) f.get(index);
 	}
 
+	/** As a queueing method does; a test that writes to a queue directly has to do it itself. */
+	private void wakeDocumentSubmitter() throws Exception {
+		LockSupport.unpark(documentSubmitter());
+	}
+
+	/**
+	 * Replaces the index by one that builds documents with the given function and whose submitter is stopped, so
+	 * that the test drains the submission queue itself, see {@link #drainAndBuild()}.
+	 */
+	private void indexWithStoppedSubmitterBuilding(Function<Entry, SolrInputDocument> build) throws Exception {
+		index.shutdown();
+		index = new SolrSearchIndex(rm, solrServer) {
+			@Override
+			public SolrInputDocument constructSolrInputDocument(Entry entry, boolean extractFulltext) {
+				return build.apply(entry);
+			}
+		};
+		stopDocumentSubmitter();
+	}
+
+	/** Drains the submission queue as the submitter does, which builds the documents of the posted entries. */
+	@SuppressWarnings("unchecked")
+	private Map<URI, SolrInputDocument> drainAndBuild() throws Exception {
+		Method drainPostQueue = SolrSearchIndex.SolrInputDocumentSubmitter.class.getDeclaredMethod("drainPostQueue");
+		drainPostQueue.setAccessible(true);
+		return (Map<URI, SolrInputDocument>) drainPostQueue.invoke(documentSubmitter());
+	}
+
+	/** Builds and queues the document of an entry as a reindex does. */
+	private static void buildAndQueueDocument(SolrSearchIndex index, Entry entry) {
+		try {
+			Method buildAndQueueDocument = SolrSearchIndex.class
+					.getDeclaredMethod("buildAndQueueDocument", URI.class, Entry.class);
+			buildAndQueueDocument.setAccessible(true);
+			buildAndQueueDocument.invoke(index, entry.getEntryURI(), entry);
+		} catch (InvocationTargetException e) {
+			if (e.getCause() instanceof Error error) {
+				throw error;
+			}
+			throw new IllegalStateException(e.getCause());
+		} catch (ReflectiveOperationException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
 	private void stopDocumentSubmitter() throws Exception {
 		Thread documentSubmitter = documentSubmitter();
 		documentSubmitter.interrupt();
@@ -1945,6 +2066,7 @@ public class SolrSearchIndexTest {
 		assertEquals(0, index.getRejectedDocumentCount());
 
 		postQueue.put(URI.create("http://example.org/e1"), doc);
+		wakeDocumentSubmitter();
 
 		assertTrue(index.waitForQueueDrain(), "a discarded batch leaves the queue empty");
 		assertEquals(1, index.getRejectedDocumentCount());
