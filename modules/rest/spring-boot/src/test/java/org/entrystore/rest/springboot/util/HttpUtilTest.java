@@ -446,4 +446,34 @@ class HttpUtilTest {
 
 		assertNull(HttpUtil.getQueryParameter(request, "ignoreAuth"));
 	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = '|', textBlock = """
+			image/png                 | true
+			IMAGE/PNG                 | true
+			image/jpeg                | true
+			image/gif                 | true
+			image/webp                | true
+			image/avif                | true
+			image/bmp                 | true
+			image/x-icon              | true
+			audio/mpeg                | true
+			video/mp4                 | true
+			application/pdf           | true
+			text/plain                | true
+			text/plain;charset=UTF-8  | true
+			text/html                 | false
+			text/html;charset=UTF-8   | false
+			image/svg+xml             | false
+			application/xhtml+xml     | false
+			text/xml                  | false
+			application/xml           | false
+			application/json          | false
+			text/csv                  | false
+			application/javascript    | false
+			application/octet-stream  | false
+			""")
+	void isDisplayedInline_onlyForTheListedMediaTypes(String mediaType, boolean expected) {
+		assertEquals(expected, HttpUtil.isDisplayedInline(MediaType.parseMediaType(mediaType)));
+	}
 }

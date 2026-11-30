@@ -275,10 +275,15 @@ public class ResourceController {
 		// Spring adds it only when it handles Range itself, not on the full answer to a mismatched If-Range.
 		headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
 
-		ContentDisposition.Builder disposition = !allowContentDispositionInline || isDownload
-				? ContentDisposition.attachment()
-				: ContentDisposition.inline();
+		boolean displayedInline = HttpUtil.isDisplayedInline(file.mediaType());
+		ContentDisposition.Builder disposition = allowContentDispositionInline && displayedInline && !isDownload
+				? ContentDisposition.inline()
+				: ContentDisposition.attachment();
 		headers.setContentDisposition(disposition.filename(file.filename()).build());
+		if (!displayedInline) {
+			// For a client that displays the file despite the disposition
+			headers.set("Content-Security-Policy", "sandbox");
+		}
 
 		if (file.sha256Digest() != null) {
 			headers.set("Digest", "sha-256=" + file.sha256Digest());

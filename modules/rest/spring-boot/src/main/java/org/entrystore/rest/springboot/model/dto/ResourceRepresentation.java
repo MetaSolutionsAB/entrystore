@@ -24,7 +24,8 @@ import java.util.Objects;
 /**
  * What a GET on a resource URI answers with, as chosen by the service layer from the entry's type and the request
  * parameters. The controller maps each variant onto an HTTP response; the only representation decision it keeps is
- * the Content-Disposition type (inline vs attachment), driven by the {@code download} parameter and configuration.
+ * the Content-Disposition type (inline vs attachment), driven by the media type, the {@code download} parameter and
+ * configuration.
  */
 public sealed interface ResourceRepresentation {
 

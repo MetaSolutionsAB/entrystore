@@ -45,12 +45,18 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 @Slf4j
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public class HttpUtil {
+
+	private static final Set<MediaType> INLINE_MEDIA_TYPES = Set.of(MediaType.IMAGE_PNG, MediaType.IMAGE_JPEG,
+			MediaType.IMAGE_GIF, MediaType.valueOf("image/webp"), MediaType.valueOf("image/avif"),
+			MediaType.valueOf("image/bmp"), MediaType.valueOf("image/x-icon"), MediaType.APPLICATION_PDF,
+			MediaType.TEXT_PLAIN);
 
 	/**
 	 * Determines the media type based on the provided format parameter or content type header.
@@ -66,6 +72,16 @@ public class HttpUtil {
 		}
 		// content-type header often includes other data like character encoding, e.g.: 'application/json; charset=UTF-8'
 		return normalizeMediaType(contentType);
+	}
+
+	/**
+	 * Whether a file served with this media type may be displayed by the browser. True only for the types of
+	 * {@link #INLINE_MEDIA_TYPES} and for audio and video, whatever their parameters; a file of any other type is to
+	 * be downloaded. Add a type only if a browser displays it without running content from the file.
+	 */
+	public static boolean isDisplayedInline(MediaType mediaType) {
+		return "audio".equals(mediaType.getType()) || "video".equals(mediaType.getType())
+				|| mediaType.isPresentIn(INLINE_MEDIA_TYPES);
 	}
 
 	/**

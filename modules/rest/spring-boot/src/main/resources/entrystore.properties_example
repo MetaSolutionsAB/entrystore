@@ -90,6 +90,14 @@ entrystore.data.folder=/srv/entrystore/files/
 ## is set to a non-blank value.
 # entrystore.http.header.server.version-precision=major
 
+## Display of uploaded files in the browser (default: true)
+## When on, GET /{context-id}/resource/{entry-id} answers Content-Disposition: inline for a
+## file whose media type is an image (PNG, JPEG, GIF, WebP, AVIF, BMP, ICO), audio, video,
+## PDF or plain text, so a link to it opens in the browser. A file of any other type is
+## answered as attachment, as is every file requested with ?download, and is downloaded.
+## When off, every file is answered as attachment.
+# entrystore.http.allow-content-disposition-inline=true
+
 ## JSONP support (default: true)
 ## When on, a GET with a ?callback= parameter has its JSON response body wrapped as
 ## callback(<json>) with Content-Type application/javascript. Every such GET is served as

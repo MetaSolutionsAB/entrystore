@@ -40,6 +40,7 @@ import static java.net.HttpURLConnection.HTTP_NOT_FOUND
 import static java.net.HttpURLConnection.HTTP_NOT_IMPLEMENTED
 import static java.net.HttpURLConnection.HTTP_NO_CONTENT
 import static java.net.HttpURLConnection.HTTP_OK
+import static java.net.HttpURLConnection.HTTP_PARTIAL
 import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import static java.net.HttpURLConnection.HTTP_UNSUPPORTED_TYPE
 import static java.nio.charset.StandardCharsets.UTF_8
@@ -537,7 +538,7 @@ class ResourceIT extends BaseSpec {
 		// .txt is not on FileUtil's dangerous-extension list, so the stored filename stays unchanged
 		def testBinFile = createTempBinaryFile('digest', '.txt', payload)
 		def sendFileConn = EntryStoreClient.putRequestFile('/' + contextId + '/resource/' + entryId, testBinFile,
-			'admin', 'application/octet-stream')
+			'admin', 'text/plain')
 		assert sendFileConn.getResponseCode() == HTTP_CREATED
 		def expectedDigest = MessageDigest.getInstance('SHA-256').digest(payload).encodeHex().toString()
 
@@ -557,7 +558,7 @@ class ResourceIT extends BaseSpec {
 		assert entryId.length() > 0
 		def testBinFile = createTempBinaryFile('download', '.txt', "Save me".bytes)
 		def sendFileConn = EntryStoreClient.putRequestFile('/' + contextId + '/resource/' + entryId, testBinFile,
-			'admin', 'application/octet-stream')
+			'admin', 'text/plain')
 		assert sendFileConn.getResponseCode() == HTTP_CREATED
 
 		when:
@@ -567,6 +568,62 @@ class ResourceIT extends BaseSpec {
 		resourceConn.getResponseCode() == HTTP_OK
 		resourceConn.getHeaderField('Content-Disposition') == 'attachment; filename="' + testBinFile.getName() + '"'
 		resourceConn.getInputStream().readAllBytes() == "Save me".bytes
+	}
+
+	def "GET /{context-id}/resource/{entry-id} on a file stored as #mediaType should answer #disposition Content-Disposition"() {
+		given:
+		def entryId = createEntry(contextId, [:])
+		def file = createTempBinaryFile('disposition', '.bin', "Show or save me".bytes)
+		assert EntryStoreClient.putRequestFile('/' + contextId + '/resource/' + entryId, file, 'admin', mediaType)
+			.getResponseCode() == HTTP_CREATED
+
+		when:
+		def resourceConn = EntryStoreClient.getRequest('/' + contextId + '/resource/' + entryId)
+
+		then:
+		resourceConn.getResponseCode() == HTTP_OK
+		resourceConn.getContentType() == mediaType
+		resourceConn.getHeaderField('Content-Disposition').startsWith(disposition + ';')
+		resourceConn.getHeaderField('Content-Security-Policy') == contentSecurityPolicy
+		resourceConn.getHeaderField('X-Content-Type-Options') == 'nosniff'
+
+		where:
+		mediaType                  | disposition  | contentSecurityPolicy
+		'image/png'                | 'inline'     | null
+		'application/pdf'          | 'inline'     | null
+		'audio/mpeg'               | 'inline'     | null
+		'video/mp4'                | 'inline'     | null
+		'text/html'                | 'attachment' | 'sandbox'
+		'image/svg+xml'            | 'attachment' | 'sandbox'
+		'application/xhtml+xml'    | 'attachment' | 'sandbox'
+		'application/xml'          | 'attachment' | 'sandbox'
+		'application/octet-stream' | 'attachment' | 'sandbox'
+	}
+
+	def "A Range and a HEAD request on a file stored as text/html should answer attachment Content-Disposition"() {
+		given:
+		def entryId = createEntry(contextId, [:])
+		def file = createTempBinaryFile('disposition', '.bin', "Save me".bytes)
+		assert EntryStoreClient.putRequestFile('/' + contextId + '/resource/' + entryId, file, 'admin', 'text/html')
+			.getResponseCode() == HTTP_CREATED
+
+		when:
+		def rangeConn = EntryStoreClient.getRequest('/' + contextId + '/resource/' + entryId, 'admin',
+			'application/json', [Range: 'bytes=0-3'])
+		def headConn = EntryStoreClient.headRequest('/' + contextId + '/resource/' + entryId)
+
+		then:
+		rangeConn.getResponseCode() == HTTP_PARTIAL
+		rangeConn.getInputStream().readAllBytes() == "Save".bytes
+		rangeConn.getHeaderField('Content-Disposition').startsWith('attachment;')
+		rangeConn.getHeaderField('Content-Security-Policy') == 'sandbox'
+		rangeConn.getHeaderField('X-Content-Type-Options') == 'nosniff'
+
+		and:
+		headConn.getResponseCode() == HTTP_OK
+		headConn.getHeaderField('Content-Disposition').startsWith('attachment;')
+		headConn.getHeaderField('Content-Security-Policy') == 'sandbox'
+		headConn.getHeaderField('X-Content-Type-Options') == 'nosniff'
 	}
 
 	def "PUT /{context-id}/resource/{entry-id} multipart upload under the configured cap should succeed"() {
