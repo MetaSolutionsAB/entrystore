@@ -114,7 +114,7 @@ class SparqlServiceContextGraphTest {
 		lenient().when(publicRepository.getConnection()).thenAnswer(_ -> repository.getConnection());
 		lenient().when(repositoryManager.getRepositoryURL()).thenReturn(URI.create(BASE).toURL());
 		service = new SparqlService(repositoryManager, contextService, reservedNames, 10, 64L * 1024 * 1024, 4, true,
-				1);
+				1, 1_000_000L, new SparqlQueryShapeGuard(50, 4, true), new PublicQueryHeapBreaker(false));
 	}
 
 	static Stream<Arguments> queriesWithoutGraphClause() {
@@ -198,8 +198,8 @@ class SparqlServiceContextGraphTest {
 						"SELECT ?p (AVG(?y) AS ?avg) WHERE { ?a ex:laureate ?p ; ex:year ?y } GROUP BY ?p"),
 				Arguments.of("EXISTS in a SELECT expression",
 						"SELECT ?a (EXISTS { ?a ex:label ?l } AS ?labelled) WHERE { ?a a ex:Award }"),
-				Arguments.of("EXISTS in ORDER BY",
-						"SELECT ?a WHERE { ?a a ex:Award } ORDER BY DESC(EXISTS { ?a ex:label ?l }) ?a"),
+				Arguments.of("EXISTS bound, then ORDER BY", "SELECT ?a WHERE { ?a a ex:Award "
+						+ "BIND(EXISTS { ?a ex:label ?l } AS ?k) } ORDER BY DESC(?k) ?a"),
 				Arguments.of("EXISTS in HAVING", "SELECT ?p (COUNT(*) AS ?c) WHERE { ?a ex:laureate ?p } "
 						+ "GROUP BY ?p HAVING EXISTS { ?p ex:name ?n }"),
 				Arguments.of("nested COUNT(DISTINCT *)", "SELECT (SUM(?c) AS ?total) WHERE { { SELECT ?p "

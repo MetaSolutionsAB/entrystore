@@ -24,7 +24,9 @@ import org.eclipse.rdf4j.sail.memory.MemoryStore;
 import org.entrystore.impl.PublicRepository;
 import org.entrystore.impl.RepositoryManagerImpl;
 import org.entrystore.rest.springboot.service.ContextService;
+import org.entrystore.rest.springboot.service.PublicQueryHeapBreaker;
 import org.entrystore.rest.springboot.service.ReservedNamesService;
+import org.entrystore.rest.springboot.service.SparqlQueryShapeGuard;
 import org.entrystore.rest.springboot.service.SparqlService;
 import org.entrystore.rest.springboot.util.SparqlResultFormat;
 import org.entrystore.rest.springboot.util.WebResourceUrls;
@@ -80,7 +82,8 @@ class SparqlControllerConcurrencyLimitTest {
 		when(publicRepository.getConnection()).thenAnswer(_ -> repository.getConnection());
 		when(repositoryManager.getRepositoryURL()).thenReturn(URI.create("http://example.org/store/").toURL());
 		service = new SparqlService(repositoryManager, mock(ContextService.class), mock(ReservedNamesService.class),
-				10, 64L * 1024 * 1024, 1, false, 1);
+				10, 64L * 1024 * 1024, 1, false, 1, 1_000_000L, new SparqlQueryShapeGuard(50, 4, true),
+				new PublicQueryHeapBreaker(false));
 		mvc = MockMvcBuilders.standaloneSetup(new SparqlController(service))
 				.setControllerAdvice(new AppExceptionHandler(new WebResourceUrls("http://localhost:8181/store/")))
 				.build();

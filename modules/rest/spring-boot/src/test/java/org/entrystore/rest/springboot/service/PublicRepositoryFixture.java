@@ -66,11 +66,17 @@ final class PublicRepositoryFixture {
 	}
 
 	/**
+	 * Evaluates queries with {@link BoundedEvaluationStrategyFactory}, as SparqlService makes the public repository do.
+	 *
 	 * @param contextGraphsOnly without the entries' own graphs: the repository as a query must see it when the entry
 	 *                          graphs are hidden
 	 */
 	static Repository create(boolean contextGraphsOnly) throws IOException {
-		Repository repository = new SailRepository(new MemoryStore());
+		MemoryStore store = new MemoryStore();
+		BoundedEvaluationStrategyFactory factory = new BoundedEvaluationStrategyFactory();
+		factory.setFederatedServiceResolver(store.getFederatedServiceResolver());
+		store.setEvaluationStrategyFactory(factory);
+		Repository repository = new SailRepository(store);
 		repository.init();
 		try (RepositoryConnection rc = repository.getConnection()) {
 			ValueFactory vf = rc.getValueFactory();

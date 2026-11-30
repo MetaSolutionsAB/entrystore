@@ -23,6 +23,7 @@ import static org.eclipse.rdf4j.model.util.Values.literal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
@@ -46,6 +47,11 @@ import org.eclipse.rdf4j.model.Model;
 import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.ValueFactory;
 import org.eclipse.rdf4j.model.impl.LinkedHashModel;
+import org.eclipse.rdf4j.query.Dataset;
+import org.eclipse.rdf4j.query.algebra.evaluation.EvaluationStrategy;
+import org.eclipse.rdf4j.query.algebra.evaluation.TripleSource;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.DefaultEvaluationStrategyFactory;
+import org.eclipse.rdf4j.query.algebra.evaluation.impl.EvaluationStatistics;
 import org.eclipse.rdf4j.repository.RepositoryConnection;
 import org.eclipse.rdf4j.repository.RepositoryException;
 import org.entrystore.Context;
@@ -1256,6 +1262,45 @@ public class PublicRepositoryTest extends AbstractCoreTest {
 	@Test
 	public void testGetConnection() throws Exception {
 		// TODO
+	}
+
+	@Test
+	public void useEvaluationStrategyFactory_memoryStore_evaluatesQueriesWithTheFactory() {
+		assertQueriesUseTheFactory();
+	}
+
+	@Test
+	public void useEvaluationStrategyFactory_nativeStore_evaluatesQueriesWithTheFactory(@TempDir Path storeDirectory) {
+		rm.getConfiguration().setProperty(Settings.REPOSITORY_PUBLIC_TYPE, "native");
+		rm.getConfiguration().setProperty(Settings.REPOSITORY_PUBLIC_PATH, storeDirectory.toUri().toString());
+		assertQueriesUseTheFactory();
+	}
+
+	private void assertQueriesUseTheFactory() {
+		PublicRepository publicRepository = new PublicRepository(rm);
+		try {
+			RecordingStrategyFactory factory = new RecordingStrategyFactory();
+			publicRepository.useEvaluationStrategyFactory(factory);
+			try (RepositoryConnection rc = publicRepository.getConnection()) {
+				rc.prepareTupleQuery("SELECT * WHERE { ?s ?p ?o } LIMIT 1").evaluate().close();
+			}
+			assertTrue(factory.created > 0, "a connection opened afterwards evaluates with the factory");
+			assertNotNull(factory.getFederatedServiceResolver(), "the factory gets the store's SERVICE resolver");
+		} finally {
+			publicRepository.shutdown();
+		}
+	}
+
+	private static final class RecordingStrategyFactory extends DefaultEvaluationStrategyFactory {
+
+		int created;
+
+		@Override
+		public EvaluationStrategy createEvaluationStrategy(Dataset dataset, TripleSource tripleSource,
+				EvaluationStatistics evaluationStatistics) {
+			created++;
+			return super.createEvaluationStrategy(dataset, tripleSource, evaluationStatistics);
+		}
 	}
 
 	@Disabled("To be implemented")

@@ -47,7 +47,9 @@ import org.eclipse.rdf4j.query.algebra.helpers.AbstractQueryModelVisitor;
 import org.eclipse.rdf4j.query.impl.SimpleDataset;
 import org.eclipse.rdf4j.query.parser.ParsedQuery;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -125,6 +127,30 @@ final class ContextGraphRewriter {
 		} else {
 			query.setDataset(contextGraphsOf(dataset, contextGraphPrefix));
 		}
+	}
+
+	/**
+	 * Whether {@code condition} is made only of conjuncts of the condition the rewrite puts on {@code graph}, which
+	 * RDF4J's optimizers may split into several FILTERs. Such a condition drops at most what the rewrite drops.
+	 */
+	static boolean isContextGraphCondition(ValueExpr condition, Var graph, String contextGraphPrefix) {
+		List<ValueExpr> rewriteConjuncts = conjuncts(isContextGraph(graph, contextGraphPrefix));
+		return rewriteConjuncts.containsAll(conjuncts(condition));
+	}
+
+	private static List<ValueExpr> conjuncts(ValueExpr condition) {
+		List<ValueExpr> conjuncts = new ArrayList<>();
+		Deque<ValueExpr> pending = new ArrayDeque<>(List.of(condition));
+		while (!pending.isEmpty()) {
+			ValueExpr next = pending.pop();
+			if (next instanceof And and) {
+				pending.push(and.getRightArg());
+				pending.push(and.getLeftArg());
+			} else {
+				conjuncts.add(next);
+			}
+		}
+		return conjuncts;
 	}
 
 	private static Dataset contextGraphsOf(Dataset dataset, String contextGraphPrefix) {

@@ -43,10 +43,10 @@ import org.entrystore.rest.springboot.model.exception.CustomResponseException;
 import org.entrystore.rest.springboot.model.exception.InternalServerErrorException;
 import org.entrystore.rest.springboot.model.exception.NotImplementedException;
 import org.entrystore.rest.springboot.security.FederatedQueryGuard;
+import org.entrystore.rest.springboot.service.QueryBudget.SolutionLimitExceededException;
 import org.entrystore.rest.springboot.util.SparqlResultFormat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -74,7 +74,7 @@ public class SparqlService {
 	// preserved in the cause chain for server-side debugging.
 	private static final String INTERNAL_ERROR_MESSAGE = "Public SPARQL endpoint encountered an internal error";
 
-	private static final String RETRY_AFTER_SECONDS = "5";
+	private static final int RETRY_AFTER_SECONDS = 5;
 
 	private final RepositoryManagerImpl repositoryManager;
 	private final ContextService contextService;
@@ -85,6 +85,9 @@ public class SparqlService {
 	private final Duration permitWait;
 	private final boolean exposeEntryGraphs;
 	private final RejectedQueryWarning rejectedQueryWarning;
+	private final long maxIntermediateSolutions;
+	private final SparqlQueryShapeGuard shapeGuard;
+	private final PublicQueryHeapBreaker heapBreaker;
 
 	@Autowired
 	public SparqlService(
@@ -95,9 +98,13 @@ public class SparqlService {
 			@Value("${entrystore.repository.public.sparql.max-response-bytes:67108864}") long maxResponseBytes,
 			@Value("${entrystore.repository.public.sparql.max-concurrent-queries:4}") int maxConcurrentQueries,
 			@Value("${entrystore.repository.public.sparql.expose-entry-graphs:false}") boolean exposeEntryGraphs,
-			@Value("${entrystore.repository.public.sparql.max-wait-time:1}") int maxWaitTime) {
+			@Value("${entrystore.repository.public.sparql.max-wait-time:1}") int maxWaitTime,
+			@Value("${entrystore.repository.public.sparql.max-intermediate-solutions:1000000}")
+			long maxIntermediateSolutions,
+			SparqlQueryShapeGuard shapeGuard,
+			PublicQueryHeapBreaker heapBreaker) {
 		this(repositoryManager, contextService, reservedNames, maxExecutionTime, maxResponseBytes, maxConcurrentQueries,
-				exposeEntryGraphs, permitWait(maxWaitTime));
+				exposeEntryGraphs, permitWait(maxWaitTime), maxIntermediateSolutions, shapeGuard, heapBreaker);
 	}
 
 	private static Duration permitWait(int maxWaitTime) {
@@ -111,6 +118,8 @@ public class SparqlService {
 	/**
 	 * {@code permitWait} is how long a query waits for a running one to end before it is answered 503. Each waiting
 	 * request holds a thread of the async executor, so it should stay well below the async request timeout.
+	 * Queries of the public repository are evaluated by {@link BoundedEvaluationStrategyFactory} from now on, so that
+	 * {@code maxIntermediateSolutions} bounds the solutions a query produces, as that factory counts them.
 	 */
 	SparqlService(
 			RepositoryManagerImpl repositoryManager,
@@ -120,7 +129,10 @@ public class SparqlService {
 			long maxResponseBytes,
 			int maxConcurrentQueries,
 			boolean exposeEntryGraphs,
-			Duration permitWait) {
+			Duration permitWait,
+			long maxIntermediateSolutions,
+			SparqlQueryShapeGuard shapeGuard,
+			PublicQueryHeapBreaker heapBreaker) {
 		// Reject misconfigured limits at construction so the app fails to start rather than silently
 		// disabling timeouts/caps on this anonymous endpoint (RDF4J treats setMaxExecutionTime(0) as unlimited).
 		if (maxExecutionTime <= 0) {
@@ -136,6 +148,11 @@ public class SparqlService {
 					"entrystore.repository.public.sparql.max-concurrent-queries must be > 0, was "
 							+ maxConcurrentQueries);
 		}
+		if (maxIntermediateSolutions <= 0) {
+			throw new IllegalStateException(
+					"entrystore.repository.public.sparql.max-intermediate-solutions must be > 0, was "
+							+ maxIntermediateSolutions);
+		}
 		this.repositoryManager = repositoryManager;
 		this.contextService = contextService;
 		this.reservedNames = reservedNames;
@@ -146,9 +163,17 @@ public class SparqlService {
 		this.exposeEntryGraphs = exposeEntryGraphs;
 		this.rejectedQueryWarning = new RejectedQueryWarning(Clock.systemUTC(), log::warn, maxConcurrentQueries,
 				permitWait);
+		this.maxIntermediateSolutions = maxIntermediateSolutions;
+		this.shapeGuard = shapeGuard;
+		this.heapBreaker = heapBreaker;
+		PublicRepository publicRepository = repositoryManager.getPublicRepository();
+		if (publicRepository != null) {
+			publicRepository.useEvaluationStrategyFactory(new BoundedEvaluationStrategyFactory());
+		}
 		log.debug("Public SPARQL max execution time: {} seconds; max response bytes: {}; max concurrent queries: {}; "
-				+ "max wait time: {} ms; entry graphs exposed: {}", maxExecutionTime, maxResponseBytes,
-				maxConcurrentQueries, permitWait.toMillis(), exposeEntryGraphs);
+				+ "max wait time: {} ms; entry graphs exposed: {}; max intermediate solutions: {}",
+				maxExecutionTime, maxResponseBytes, maxConcurrentQueries, permitWait.toMillis(), exposeEntryGraphs,
+				maxIntermediateSolutions);
 	}
 
 	/**
@@ -165,12 +190,13 @@ public class SparqlService {
 	 * to avoid context-existence disclosure (CWE-204), so unknown contexts produce the
 	 * same 200/empty response as existing-but-private ones rather than 404.
 	 *
-	 * <p>Whether a fault during {@code evaluate} (size cap, evaluator error) reaches the
-	 * client as a clean status code or as a mid-stream connection drop depends on whether
-	 * the servlet response buffer (Jetty default ~32 KB) has flushed. Below that threshold
-	 * — single-row aggregates, narrow projections, per-namespace bindings — the same
-	 * fault still produces a clean 413/500 via {@code AppExceptionHandler}. Above it,
-	 * the client sees a connection drop instead.
+	 * <p>Whether a fault during {@code evaluate} (size cap, solution limit, heap breaker,
+	 * evaluator error) reaches the client as a clean status code or as a mid-stream
+	 * connection drop depends on whether the servlet response buffer (Jetty default ~32 KB)
+	 * has flushed. Below that threshold — single-row aggregates, narrow projections,
+	 * per-namespace bindings, and any fault raised while a query still sorts or groups,
+	 * before its first solution — the same fault still produces a clean 400/413/503/504/500
+	 * via {@code AppExceptionHandler}. Above it, the client sees a connection drop instead.
 	 *
 	 * @param format      the SPARQL tuple-result format
 	 * @param queryString the SPARQL query
@@ -191,10 +217,15 @@ public class SparqlService {
 	 *                                      diagnosed via the operator-facing log line.
 	 * @throws BadRequestException         {@code "Malformed SPARQL query"} on parse failure;
 	 *                                      {@code "SPARQL SERVICE clauses are not permitted on the public endpoint"}
-	 *                                      when a federated SERVICE clause is present
-	 * @throws CustomResponseException     503 with Retry-After if {@code max-concurrent-queries} queries are
-	 *                                      already running and none ends within {@code max-wait-time}; 504 if the
-	 *                                      query times out; 413 if the result exceeds {@code maxResponseBytes}
+	 *                                      when a federated SERVICE clause is present; a limit of
+	 *                                      {@link SparqlQueryShapeGuard} before evaluation
+	 * @throws CustomResponseException     400 when the query produces more than {@code max-intermediate-solutions}
+	 *                                      solutions (see {@link BoundedEvaluationStrategyFactory}); 503 with
+	 *                                      Retry-After if {@code max-concurrent-queries} queries are
+	 *                                      already running and none ends within {@code max-wait-time}, or if the
+	 *                                      heap breaker rejects or cancels the query; 504 if the query times out,
+	 *                                      also while an operator collects its input; 413 if the result exceeds
+	 *                                      {@code maxResponseBytes}
 	 */
 	public void runQuery(SparqlResultFormat format, String queryString, String contextId, OutputStream out) {
 		PublicRepository publicRepository = repositoryManager.getPublicRepository();
@@ -228,7 +259,7 @@ public class SparqlService {
 		}
 		if (!acquired) {
 			rejectedQueryWarning.record();
-			throw new QueryCapacityExceededException();
+			throw new SparqlBusyException("Too many concurrent SPARQL queries; retry later", RETRY_AFTER_SECONDS);
 		}
 	}
 
@@ -248,9 +279,11 @@ public class SparqlService {
 					"SPARQL SERVICE clauses are not permitted on the public endpoint");
 			// The guard refuses every query that is not Sail-backed.
 			ParsedTupleQuery parsedQuery = ((SailTupleQuery) query).getParsedQuery();
+			shapeGuard.check(parsedQuery.getTupleExpr());
 			query.setMaxExecutionTime(maxExecutionTime);
 			query.setIncludeInferred(false);
 
+			String contextGraphPrefix = null;
 			if (namedGraphUri != null) {
 				IRI contextURI = rc.getValueFactory().createIRI(namedGraphUri);
 				log.debug("Restricting query to named graph {}", contextURI);
@@ -260,9 +293,11 @@ public class SparqlService {
 				query.setDataset(ds);
 			} else if (!exposeEntryGraphs) {
 				// Evaluation reads this algebra and dataset, so the restriction applies with the limits set above.
-				ContextGraphRewriter.hideEntryGraphs(parsedQuery, contextUriPrefix());
+				contextGraphPrefix = contextUriPrefix();
+				ContextGraphRewriter.hideEntryGraphs(parsedQuery, contextGraphPrefix);
 			} else if (parsedQuery.getDataset() == null) {
-				ContextGraphRewriter.restrictDefaultGraph(parsedQuery.getTupleExpr(), contextUriPrefix());
+				contextGraphPrefix = contextUriPrefix();
+				ContextGraphRewriter.restrictDefaultGraph(parsedQuery.getTupleExpr(), contextGraphPrefix);
 			}
 
 			TupleQueryResultHandler resultHandler = createWriter(format,
@@ -270,18 +305,29 @@ public class SparqlService {
 
 			log.debug("Executing query (first {} chars): {}",
 					LOGGED_QUERY_PREFIX_LENGTH, truncate(queryString, LOGGED_QUERY_PREFIX_LENGTH));
-			long before = System.currentTimeMillis();
-			query.evaluate(resultHandler);
-			log.debug("SPARQL query execution took {} ms", System.currentTimeMillis() - before);
+			long before = System.nanoTime();
+			QueryBudget budget = new QueryBudget(maxIntermediateSolutions,
+					before + TimeUnit.SECONDS.toNanos(maxExecutionTime), contextGraphPrefix);
+			ScopedValue.where(QueryBudget.CURRENT, budget)
+					.run(() -> heapBreaker.run(queryString, rc, () -> query.evaluate(resultHandler)));
+			log.debug("SPARQL query execution took {} ms with {} intermediate solutions",
+					TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before), budget.solutions());
 		} catch (MalformedQueryException e) {
 			throw new BadRequestException("Malformed SPARQL query", e);
-		} catch (QueryInterruptedException e) {
-			throw new CustomResponseException("SPARQL query timed out", HttpStatus.GATEWAY_TIMEOUT, e);
 		} catch (QueryEvaluationException | TupleQueryResultHandlerException | RepositoryException e) {
-			// findSizeCap also runs on the RepositoryException path because RDF4J writers can wrap a
+			// The budget's exceptions are thrown by an operator, so a writer or iteration may have wrapped them.
+			SolutionLimitExceededException solutionLimit = findCause(e, SolutionLimitExceededException.class);
+			if (solutionLimit != null) {
+				// Not BadRequestException: only the handler of CustomResponseException aborts a streaming response.
+				throw new CustomResponseException(solutionLimit.getMessage(), HttpStatus.BAD_REQUEST, e);
+			}
+			if (findCause(e, QueryInterruptedException.class) != null) {
+				throw new CustomResponseException("SPARQL query timed out", HttpStatus.GATEWAY_TIMEOUT, e);
+			}
+			// findCause also runs on the RepositoryException path because RDF4J writers can wrap a
 			// writer-side IOException into different exception types depending on which writer is in use,
 			// so the 413 cap must not rely on JSON-writer-specific wrapping.
-			SparqlResultTooLargeException sizeCap = findSizeCap(e);
+			SparqlResultTooLargeException sizeCap = findCause(e, SparqlResultTooLargeException.class);
 			if (sizeCap != null) {
 				CustomResponseException tooLarge = new CustomResponseException(
 						sizeCap.getMessage(), HttpStatus.PAYLOAD_TOO_LARGE, sizeCap);
@@ -320,9 +366,9 @@ public class SparqlService {
 		return repositoryManager.getRepositoryURL().toString();
 	}
 
-	private static SparqlResultTooLargeException findSizeCap(Throwable root) {
+	private static <T extends Throwable> T findCause(Throwable root, Class<T> type) {
 		// DFS over getCause()/getSuppressed() with a seen-set guards against:
-		//  - the size-cap exception being attached as the outer throwable itself,
+		//  - the wanted exception being attached as the outer throwable itself,
 		//  - it being wrapped multiple levels deep,
 		//  - it appearing in a suppressed branch instead of a cause chain,
 		//  - cyclic exception graphs (e.g. a Throwable transitively suppressed by itself, which
@@ -336,8 +382,8 @@ public class SparqlService {
 			if (t == null || !seen.add(t)) {
 				continue;
 			}
-			if (t instanceof SparqlResultTooLargeException sizeCap) {
-				return sizeCap;
+			if (type.isInstance(t)) {
+				return type.cast(t);
 			}
 			if (t.getCause() != null) {
 				stack.push(t.getCause());
@@ -374,25 +420,6 @@ public class SparqlService {
 			case TSV -> new SPARQLResultsTSVWriter(out);
 			case BINARY -> new BinaryQueryResultWriter(out);
 		};
-	}
-
-	/** Has no stack trace: it marks expected load, and AppExceptionHandler logs every one. */
-	private static final class QueryCapacityExceededException extends CustomResponseException {
-		QueryCapacityExceededException() {
-			super("Too many concurrent SPARQL queries; retry later", HttpStatus.SERVICE_UNAVAILABLE,
-					retryAfterHeaders());
-		}
-
-		private static HttpHeaders retryAfterHeaders() {
-			HttpHeaders headers = new HttpHeaders();
-			headers.set(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SECONDS);
-			return headers;
-		}
-
-		@Override
-		public synchronized Throwable fillInStackTrace() {
-			return this;
-		}
 	}
 
 	private static final class SparqlResultTooLargeException extends IOException {

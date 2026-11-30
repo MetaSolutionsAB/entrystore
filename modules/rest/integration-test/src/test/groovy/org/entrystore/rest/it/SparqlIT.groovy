@@ -35,6 +35,7 @@ import static org.awaitility.Awaitility.await
 class SparqlIT extends BaseSpec {
 
 	private static final String VALID_QUERY = 'SELECT * WHERE { ?s ?p ?o } LIMIT 1'
+	private static final String EX_PREFIX = 'PREFIX ex: <http://example.org/ns#> '
 	private static final String ENCODED_VALID_QUERY = URLEncoder.encode(VALID_QUERY, 'UTF-8')
 
 	private static final String CONTEXT_ID = 'sparql-it-ctx'
@@ -264,6 +265,87 @@ class SparqlIT extends BaseSpec {
 		conn.getResponseCode() == HTTP_BAD_REQUEST
 		def err = JSON_PARSER.parseText(conn.errorStream.text)
 		err['error'].toString().contains('SERVICE')
+	}
+
+	def "GET /sparql with more than 50 triple patterns should return Bad-Request 400"() {
+		given:
+		def patterns = (0..50).collect { '?s ex:p' + it + ' ?o' + it + ' .' }.join(' ')
+		def queryParams = [query: EX_PREFIX + 'SELECT * WHERE { ' + patterns + ' }']
+
+		when:
+		def conn = EntryStoreClient.getRequest('/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_BAD_REQUEST
+		JSON_PARSER.parseText(conn.errorStream.text)['error'] == 'SPARQL query has more than 50 triple patterns'
+	}
+
+	def "GET /sparql with more than 4 transitive property paths should return Bad-Request 400"() {
+		given:
+		def paths = (0..4).collect { '?n' + it + ' ex:p+ ?n' + (it + 1) + ' .' }.join(' ')
+		def queryParams = [query: EX_PREFIX + 'SELECT * WHERE { ' + paths + ' }']
+
+		when:
+		def conn = EntryStoreClient.getRequest('/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_BAD_REQUEST
+		JSON_PARSER.parseText(conn.errorStream.text)['error'] ==
+			'SPARQL query has more than 4 transitive property paths'
+	}
+
+	def "GET /sparql joining patterns that share no variable should return Bad-Request 400"() {
+		given:
+		def queryParams = [query: 'SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }']
+
+		when:
+		def conn = EntryStoreClient.getRequest('/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_BAD_REQUEST
+		JSON_PARSER.parseText(conn.errorStream.text)['error'] == 'SPARQL query joins patterns that share no variable'
+	}
+
+	def "GET /{contextId}/sparql joining patterns that share no variable should also return Bad-Request 400"() {
+		given:
+		def queryParams = [query: 'SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }']
+
+		when:
+		def conn = EntryStoreClient.getRequest(
+			'/' + CONTEXT_ID + '/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_BAD_REQUEST
+		JSON_PARSER.parseText(conn.errorStream.text)['error'] == 'SPARQL query joins patterns that share no variable'
+	}
+
+	def "GET /sparql joining VALUES and patterns with constant subjects without a shared variable should return 200"() {
+		given:
+		def query = EX_PREFIX + 'SELECT * WHERE { VALUES ?x { 1 } ex:a ex:p ?y . ex:b ex:q ?z }'
+		def queryParams = [query: query, format: 'application/sparql-results+json']
+
+		when:
+		def conn = EntryStoreClient.getRequest('/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_OK
+	}
+
+	def "GET /sparql with more intermediate solutions than max-intermediate-solutions should return Bad-Request 400"() {
+		given:
+		// 125,000 solutions, over the 100,000 of entrystore-it.properties; ORDER BY collects them before writing
+		def values = (1..50).join(' ')
+		def query = 'SELECT * WHERE { VALUES ?a { ' + values + ' } VALUES ?b { ' + values + ' } VALUES ?c { ' +
+			values + ' } } ORDER BY ?a ?b ?c'
+		def queryParams = [query: query]
+
+		when:
+		def conn = EntryStoreClient.getRequest('/sparql' + convertMapToQueryParams(queryParams), '')
+
+		then:
+		conn.getResponseCode() == HTTP_BAD_REQUEST
+		JSON_PARSER.parseText(conn.errorStream.text)['error'] ==
+			'SPARQL query exceeds the maximum number of intermediate solutions'
 	}
 
 	def "POST /sparql form-encoded with output=xml should return SPARQL XML"() {

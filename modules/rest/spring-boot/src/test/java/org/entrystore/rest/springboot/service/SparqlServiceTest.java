@@ -17,6 +17,7 @@
 package org.entrystore.rest.springboot.service;
 
 import tools.jackson.databind.json.JsonMapper;
+import org.eclipse.rdf4j.http.client.QueryCircuitBreaker;
 import org.eclipse.rdf4j.model.IRI;
 import org.eclipse.rdf4j.model.ValueFactory;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
@@ -40,6 +41,7 @@ import org.entrystore.rest.springboot.model.exception.BadRequestException;
 import org.entrystore.rest.springboot.model.exception.CustomResponseException;
 import org.entrystore.rest.springboot.model.exception.InternalServerErrorException;
 import org.entrystore.rest.springboot.model.exception.NotImplementedException;
+import org.entrystore.rest.springboot.service.QueryBudget.SolutionLimitExceededException;
 import org.entrystore.rest.springboot.util.SparqlResultFormat;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -47,10 +49,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 
 import java.io.ByteArrayOutputStream;
@@ -93,6 +98,10 @@ import static org.mockito.Mockito.when;
 class SparqlServiceTest {
 
 	private static final String SELECT_ALL = "SELECT * WHERE { ?s ?p ?o } LIMIT 1";
+	private static final String UNCONNECTED = "SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }";
+	private static final String FOUR_JOINED_SOLUTIONS = "SELECT ?s WHERE { ?s ?p ?o . ?s ?p ?v }";
+	private static final String FOUR_JOINED_SOLUTIONS_IN_A_GRAPH =
+			"SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o . ?s ?p ?v } }";
 	private static final String CONTEXT_ID = "ctx-1";
 	private static final String CONTEXT_URI = "http://example.org/ctx-1";
 	/** The graph of context 1 under the mocked repository URL, which /sparql reads as default graph. */
@@ -102,6 +111,9 @@ class SparqlServiceTest {
 	private static final long MAX_RESPONSE_BYTES = 64L * 1024L * 1024L;
 	private static final int MAX_CONCURRENT_QUERIES = 4;
 	private static final int MAX_WAIT_TIME = 1;
+	private static final long MAX_INTERMEDIATE_SOLUTIONS = 1_000_000L;
+	private static final SparqlQueryShapeGuard SHAPE_GUARD = new SparqlQueryShapeGuard(50, 4, true);
+	private static final PublicQueryHeapBreaker NO_HEAP_BREAKER = new PublicQueryHeapBreaker(false);
 	private static final Duration REJECT_QUICKLY = Duration.ofMillis(50);
 	private static final Duration WAIT_LONG = Duration.ofSeconds(10);
 	private static final String GENERIC_INTERNAL_ERROR = "Public SPARQL endpoint encountered an internal error";
@@ -123,7 +135,10 @@ class SparqlServiceTest {
 
 	@BeforeAll
 	static void initRepository() {
-		backingRepository = new SailRepository(new MemoryStore());
+		// As SparqlService makes the public repository evaluate.
+		MemoryStore store = new MemoryStore();
+		store.setEvaluationStrategyFactory(new BoundedEvaluationStrategyFactory());
+		backingRepository = new SailRepository(store);
 		backingRepository.init();
 	}
 
@@ -146,7 +161,8 @@ class SparqlServiceTest {
 		lenient().when(reservedNames.isReservedName(anyString())).thenReturn(false);
 
 		service = new SparqlService(repositoryManager, contextService, reservedNames,
-				MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME);
+				MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+				MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER);
 	}
 
 	@AfterEach
@@ -287,7 +303,8 @@ class SparqlServiceTest {
 	void runQuery_appliesConfiguredMaxExecutionTimeAndDisablesInferred() {
 		int customExecutionTime = 42;
 		SparqlService customService = new SparqlService(repositoryManager, contextService, reservedNames,
-				customExecutionTime, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME);
+				customExecutionTime, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+				MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER);
 
 		RepositoryConnection mockConn = mock(RepositoryConnection.class);
 		SailTupleQuery mockQuery = mock(SailTupleQuery.class);
@@ -350,7 +367,8 @@ class SparqlServiceTest {
 	@Test
 	void runQuery_resultExceedsMaxResponseBytes_throws413() {
 		SparqlService tinyCapService = new SparqlService(repositoryManager, contextService, reservedNames,
-				MAX_EXECUTION_TIME, 8L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME);
+				MAX_EXECUTION_TIME, 8L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+				MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER);
 
 		try (RepositoryConnection rc = backingRepository.getConnection()) {
 			ValueFactory vf = rc.getValueFactory();
@@ -414,7 +432,7 @@ class SparqlServiceTest {
 
 	@Test
 	void runQuery_unrelatedIoExceptionWithSameMessage_doesNotMisclassifyAs413() {
-		// findSizeCap matches by exception type (SparqlResultTooLargeException) — not by message text —
+		// findCause matches by exception type (SparqlResultTooLargeException) — not by message text —
 		// so an unrelated IOException with a coincidentally similar message must NOT trip the 413 path.
 		RepositoryConnection mockConn = mock(RepositoryConnection.class);
 		SailTupleQuery mockQuery = mock(SailTupleQuery.class);
@@ -434,28 +452,32 @@ class SparqlServiceTest {
 	void constructor_zeroExecutionTime_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						0, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME));
+						0, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void constructor_negativeExecutionTime_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						-1, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME));
+						-1, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void constructor_zeroResponseBytes_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						MAX_EXECUTION_TIME, 0L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME));
+						MAX_EXECUTION_TIME, 0L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void constructor_negativeResponseBytes_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						MAX_EXECUTION_TIME, -1L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME));
+						MAX_EXECUTION_TIME, -1L, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
@@ -571,28 +593,32 @@ class SparqlServiceTest {
 	void constructor_zeroConcurrentQueries_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, 0, false, MAX_WAIT_TIME));
+						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, 0, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void constructor_negativeConcurrentQueries_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, -1, false, MAX_WAIT_TIME));
+						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, -1, false, MAX_WAIT_TIME,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void constructor_negativeWaitTime_throws() {
 		assertThrows(IllegalStateException.class,
 				() -> new SparqlService(repositoryManager, contextService, reservedNames,
-						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, -1));
+						MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, -1,
+						MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, NO_HEAP_BREAKER));
 	}
 
 	@Test
 	void runQuery_noWaitTimeAndTheOnlySlotBusy_rejectsWith503() throws Exception {
 		addFixtureTriple();
 		SparqlService noWait = new SparqlService(repositoryManager, contextService, reservedNames,
-				MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, 1, false, 0);
+				MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, 1, false, 0, MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD,
+				NO_HEAP_BREAKER);
 
 		holdThePermitAndAssertRejection(noWait);
 	}
@@ -699,6 +725,173 @@ class SparqlServiceTest {
 		assertFixtureRow(out);
 	}
 
+	@Test
+	void constructor_evaluatesThePublicRepositoryWithTheBoundedFactory() {
+		verify(publicRepository).useEvaluationStrategyFactory(any(BoundedEvaluationStrategyFactory.class));
+	}
+
+	@Test
+	void runQuery_moreIntermediateSolutionsThanTheMaximum_answers400() {
+		addTwoTriplesOfOneSubject();
+		SparqlService threeSolutions = serviceWithMaxIntermediateSolutions(3L);
+
+		CustomResponseException ex = assertThrows(CustomResponseException.class,
+				() -> threeSolutions.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, FOUR_JOINED_SOLUTIONS, null,
+						new ByteArrayOutputStream()));
+		assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+		assertEquals("SPARQL query exceeds the maximum number of intermediate solutions", ex.getMessage());
+	}
+
+	@Test
+	void runQuery_asManyIntermediateSolutionsAsTheMaximum_returnsTheResult() {
+		addTwoTriplesOfOneSubject();
+		SparqlService fourSolutions = serviceWithMaxIntermediateSolutions(4L);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+		fourSolutions.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, FOUR_JOINED_SOLUTIONS, null, out);
+
+		// Only the join's solutions count, not those of its patterns, which the context-graph rewrite filters.
+		var bindings = new JsonMapper().readTree(out.toByteArray()).path("results").path("bindings");
+		assertEquals(4, bindings.size());
+	}
+
+	@Test
+	void runQuery_asManyIntermediateSolutionsAsTheMaximumInAGraph_returnsTheResult() {
+		addTwoTriplesOfOneSubject();
+		SparqlService fourSolutions = serviceWithMaxIntermediateSolutions(4L);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+		fourSolutions.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, FOUR_JOINED_SOLUTIONS_IN_A_GRAPH, null, out);
+
+		var bindings = new JsonMapper().readTree(out.toByteArray()).path("results").path("bindings");
+		assertEquals(4, bindings.size());
+	}
+
+	@Test
+	void runQuery_asManyIntermediateSolutionsAsTheMaximumWithEntryGraphsExposed_returnsTheResult() {
+		addTwoTriplesOfOneSubject();
+		SparqlService fourSolutions = new SparqlService(repositoryManager, contextService, reservedNames,
+				MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, true, MAX_WAIT_TIME, 4L, SHAPE_GUARD,
+				NO_HEAP_BREAKER);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+		fourSolutions.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, FOUR_JOINED_SOLUTIONS, null, out);
+
+		var bindings = new JsonMapper().readTree(out.toByteArray()).path("results").path("bindings");
+		assertEquals(4, bindings.size());
+	}
+
+	@Test
+	void constructor_zeroIntermediateSolutions_throws() {
+		assertThrows(IllegalStateException.class, () -> serviceWithMaxIntermediateSolutions(0L));
+	}
+
+	@Test
+	void constructor_negativeIntermediateSolutions_throws() {
+		assertThrows(IllegalStateException.class, () -> serviceWithMaxIntermediateSolutions(-1L));
+	}
+
+	@Test
+	void runQuery_solutionLimitWrappedByTheWriter_answers400() {
+		mockEvaluationThrowing(new TupleQueryResultHandlerException(new SolutionLimitExceededException()));
+
+		CustomResponseException ex = assertThrows(CustomResponseException.class,
+				() -> service.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, SELECT_ALL, null,
+						new ByteArrayOutputStream()));
+		assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+	}
+
+	@Test
+	void runQuery_interruptionWrappedByTheRepository_answers504() {
+		mockEvaluationThrowing(new RepositoryException(new QueryInterruptedException("simulated timeout")));
+
+		CustomResponseException ex = assertThrows(CustomResponseException.class,
+				() -> service.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, SELECT_ALL, null,
+						new ByteArrayOutputStream()));
+		assertEquals(HttpStatus.GATEWAY_TIMEOUT, ex.getStatus());
+	}
+
+	@Test
+	void runQuery_unconnectedPatterns_throwsBadRequest() {
+		BadRequestException ex = assertThrows(BadRequestException.class,
+				() -> service.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, UNCONNECTED, null,
+						new ByteArrayOutputStream()));
+		assertEquals("SPARQL query joins patterns that share no variable", ex.getMessage());
+	}
+
+	@Test
+	void runQuery_unconnectedPatternsInAContext_throwsBadRequest() {
+		BadRequestException ex = assertThrows(BadRequestException.class,
+				() -> service.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, UNCONNECTED, "unknown",
+						new ByteArrayOutputStream()));
+		assertEquals("SPARQL query joins patterns that share no variable", ex.getMessage());
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void runQuery_heapBreakerRejects_throwsServiceUnavailableWithRetryAfter() {
+		addFixtureTriple();
+		withCriticalHeapPressure(() -> {
+			SparqlService withBreaker = new SparqlService(repositoryManager, contextService, reservedNames,
+					MAX_EXECUTION_TIME, MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME,
+					MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD, new PublicQueryHeapBreaker(true));
+
+			CustomResponseException ex = assertThrows(CustomResponseException.class,
+					() -> selectAll(withBreaker, new ByteArrayOutputStream()));
+			assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
+			assertEquals("7", ex.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+		});
+	}
+
+	@Test
+	@ResourceLock(Resources.SYSTEM_PROPERTIES)
+	void runQuery_heapBreakerOff_evaluatesUnderHeapPressure() {
+		addFixtureTriple();
+		withCriticalHeapPressure(() -> {
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			selectAll(service, out);
+			assertFixtureRow(out);
+		});
+	}
+
+	/** Runs {@code test} with RDF4J's breaker on and every free-heap threshold above any heap a test JVM has. */
+	private static void withCriticalHeapPressure(Runnable test) {
+		HeapBreakerProperties previous = new HeapBreakerProperties();
+		try {
+			HeapBreakerProperties.setFreeHeapThresholds("1000000");
+			System.setProperty(QueryCircuitBreaker.RETRY_AFTER_SECONDS_PROPERTY, "7");
+			test.run();
+		} finally {
+			previous.restore();
+		}
+	}
+
+	private SparqlService serviceWithMaxIntermediateSolutions(long maxIntermediateSolutions) {
+		return new SparqlService(repositoryManager, contextService, reservedNames, MAX_EXECUTION_TIME,
+				MAX_RESPONSE_BYTES, MAX_CONCURRENT_QUERIES, false, MAX_WAIT_TIME, maxIntermediateSolutions,
+				SHAPE_GUARD, NO_HEAP_BREAKER);
+	}
+
+	private void mockEvaluationThrowing(RuntimeException failure) {
+		RepositoryConnection mockConn = mock(RepositoryConnection.class);
+		SailTupleQuery mockQuery = mock(SailTupleQuery.class);
+		doReturn(mockConn).when(publicRepository).getConnection();
+		when(mockConn.prepareTupleQuery(eq(QueryLanguage.SPARQL), anyString())).thenReturn(mockQuery);
+		when(mockQuery.getParsedQuery())
+				.thenReturn(QueryParserUtil.parseTupleQuery(QueryLanguage.SPARQL, SELECT_ALL, null));
+		doThrow(failure).when(mockQuery).evaluate(any(TupleQueryResultHandler.class));
+	}
+
+	/** Two triples of one subject and predicate, so {@link #FOUR_JOINED_SOLUTIONS} has four solutions. */
+	private static void addTwoTriplesOfOneSubject() {
+		addFixtureTriple();
+		try (RepositoryConnection rc = backingRepository.getConnection()) {
+			ValueFactory vf = rc.getValueFactory();
+			rc.add(vf.createIRI("http://example.org/s"), vf.createIRI("http://example.org/p"), vf.createLiteral("o2"),
+					vf.createIRI(CONTEXT_GRAPH));
+		}
+	}
+
 	private static void addFixtureTriple() {
 		try (RepositoryConnection rc = backingRepository.getConnection()) {
 			ValueFactory vf = rc.getValueFactory();
@@ -756,7 +949,8 @@ class SparqlServiceTest {
 	private SparqlService serviceWithConcurrencyLimit(int maxConcurrentQueries, Duration permitWait) {
 		addFixtureTriple();
 		return new SparqlService(repositoryManager, contextService, reservedNames, MAX_EXECUTION_TIME,
-				MAX_RESPONSE_BYTES, maxConcurrentQueries, false, permitWait);
+				MAX_RESPONSE_BYTES, maxConcurrentQueries, false, permitWait, MAX_INTERMEDIATE_SOLUTIONS, SHAPE_GUARD,
+				NO_HEAP_BREAKER);
 	}
 
 	/**

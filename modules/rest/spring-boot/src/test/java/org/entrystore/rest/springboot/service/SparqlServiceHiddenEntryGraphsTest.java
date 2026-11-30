@@ -110,7 +110,7 @@ class SparqlServiceHiddenEntryGraphsTest {
 		lenient().when(publicRepository.getConnection()).thenAnswer(_ -> repository.getConnection());
 		lenient().when(repositoryManager.getRepositoryURL()).thenReturn(URI.create(BASE).toURL());
 		service = new SparqlService(repositoryManager, contextService, reservedNames, 10, 64L * 1024 * 1024, 4, false,
-				1);
+				1, 1_000_000L, new SparqlQueryShapeGuard(50, 4, true), new PublicQueryHeapBreaker(false));
 	}
 
 	static Stream<Arguments> graphAndDatasetQueries() {

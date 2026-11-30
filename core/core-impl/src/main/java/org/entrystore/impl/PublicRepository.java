@@ -25,12 +25,16 @@ import org.eclipse.rdf4j.model.Model;
 import org.eclipse.rdf4j.model.Resource;
 import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.ValueFactory;
+import org.eclipse.rdf4j.query.algebra.evaluation.EvaluationStrategyFactory;
+import org.eclipse.rdf4j.query.algebra.evaluation.federation.FederatedServiceResolver;
+import org.eclipse.rdf4j.query.algebra.evaluation.federation.FederatedServiceResolverClient;
 import org.eclipse.rdf4j.repository.Repository;
 import org.eclipse.rdf4j.repository.RepositoryConnection;
 import org.eclipse.rdf4j.repository.RepositoryException;
 import org.eclipse.rdf4j.repository.RepositoryResult;
 import org.eclipse.rdf4j.repository.sail.SailRepository;
 import org.eclipse.rdf4j.sail.memory.MemoryStore;
+import org.eclipse.rdf4j.sail.nativerdf.NativeStore;
 import org.entrystore.AuthorizationException;
 import org.entrystore.Context;
 import org.entrystore.ContextManager;
@@ -314,6 +318,38 @@ public class PublicRepository {
 			log.error(e.getMessage());
 		}
 		return null;
+	}
+
+	/**
+	 * Evaluates the queries of connections opened from now on with strategies of {@code factory}; open connections keep
+	 * the factory they were opened with. The factory gets the store's own SERVICE resolver, as the store's default
+	 * factory does. Does nothing if the repository could not be created, as {@link #getConnection} then fails.
+	 *
+	 * @throws IllegalStateException if the repository is not a memory or native store
+	 */
+	public void useEvaluationStrategyFactory(EvaluationStrategyFactory factory) {
+		if (repository == null) {
+			return;
+		}
+		if (!(repository instanceof SailRepository sailRepository)) {
+			throw new IllegalStateException("Public repository is not Sail-backed");
+		}
+		switch (sailRepository.getSail()) {
+			case MemoryStore store ->
+					install(factory, store.getFederatedServiceResolver(), store::setEvaluationStrategyFactory);
+			case NativeStore store ->
+					install(factory, store.getFederatedServiceResolver(), store::setEvaluationStrategyFactory);
+			default -> throw new IllegalStateException("Unsupported public repository store "
+					+ sailRepository.getSail().getClass().getName());
+		}
+	}
+
+	private static void install(EvaluationStrategyFactory factory, FederatedServiceResolver serviceResolver,
+			Consumer<EvaluationStrategyFactory> setFactory) {
+		if (factory instanceof FederatedServiceResolverClient client) {
+			client.setFederatedServiceResolver(serviceResolver);
+		}
+		setFactory.accept(factory);
 	}
 
 	public void enqueue(Entry entry) {
