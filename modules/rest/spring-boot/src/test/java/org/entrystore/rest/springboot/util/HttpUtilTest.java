@@ -472,6 +472,8 @@ class HttpUtilTest {
 			text/csv                  | false
 			application/javascript    | false
 			application/octet-stream  | false
+			video/x+xml               | false
+			audio/svg+xml             | false
 			""")
 	void isDisplayedInline_onlyForTheListedMediaTypes(String mediaType, boolean expected) {
 		assertEquals(expected, HttpUtil.isDisplayedInline(MediaType.parseMediaType(mediaType)));

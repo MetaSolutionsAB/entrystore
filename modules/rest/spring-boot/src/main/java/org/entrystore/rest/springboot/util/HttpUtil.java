@@ -77,11 +77,12 @@ public class HttpUtil {
 	/**
 	 * Whether a file served with this media type may be displayed by the browser. True only for the types of
 	 * {@link #INLINE_MEDIA_TYPES} and for audio and video, whatever their parameters; a file of any other type is to
-	 * be downloaded. Add a type only if a browser displays it without running content from the file.
+	 * be downloaded, as is an audio or video subtype ending in {@code +xml}, which a browser reads as a document.
+	 * Add a type only if a browser displays it without running content from the file.
 	 */
 	public static boolean isDisplayedInline(MediaType mediaType) {
-		return "audio".equals(mediaType.getType()) || "video".equals(mediaType.getType())
-				|| mediaType.isPresentIn(INLINE_MEDIA_TYPES);
+		boolean audioOrVideo = "audio".equals(mediaType.getType()) || "video".equals(mediaType.getType());
+		return audioOrVideo && !mediaType.getSubtype().endsWith("+xml") || mediaType.isPresentIn(INLINE_MEDIA_TYPES);
 	}
 
 	/**
