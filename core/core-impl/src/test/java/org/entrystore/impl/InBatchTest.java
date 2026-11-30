@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -419,6 +420,44 @@ public class InBatchTest extends AbstractCoreTest {
 		}
 
 		assertEquals(0, eventsAbout(entries.getFirst(), events));
+	}
+
+	@Test
+	public void anIdOfARolledBackBatchIsNotIssuedAgainOnceTheContextRereadsItsCounter() {
+		// Created by the context's owner into a list without an ACL, so nothing lands in the entry graph that would
+		// make the next create skip the id anyway
+		Entry list = duck.createResource(null, GraphType.List, null, null);
+		List<Entry> entries = new ArrayList<>();
+		assertThrows(IllegalStateException.class, () -> rm.inBatch(() -> {
+			entries.add(duck.createLink(null, URI.create("http://example.com/a"), list.getResourceURI()));
+			throw new IllegalStateException("boom");
+		}));
+		// As an import or a purge does: the next create reads the stored counter
+		((ContextImpl) duck).unpublishIndexes();
+
+		Entry next = duck.createLink(null, URI.create("http://example.com/b"), null);
+
+		assertNotEquals(entries.getFirst().getEntryURI(), next.getEntryURI());
+		assertFalse(((org.entrystore.List) list.getResource()).getChildren().contains(next.getEntryURI()),
+				"the new entry inherits the list membership of the rolled-back one");
+	}
+
+	@Test
+	public void aRolledBackBatchWritesNoCounterForAContextItCreated() {
+		List<Entry> contexts = new ArrayList<>();
+
+		assertThrows(IllegalStateException.class, () -> rm.inBatch(() -> {
+			Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+			contexts.add(contextEntry);
+			((Context) contextEntry.getResource()).createLink(null, URI.create("http://example.com/a"), null);
+			throw new IllegalStateException("boom");
+		}));
+
+		try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+			IRI contextGraph = rc.getValueFactory().createIRI(contexts.getFirst().getResourceURI().toString());
+			assertFalse(rc.hasStatement(null, null, null, false, contextGraph),
+					"a graph is left for a context that was rolled back");
+		}
 	}
 
 	@Test

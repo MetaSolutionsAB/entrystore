@@ -643,6 +643,41 @@ public class ContextImpl extends ResourceImpl implements Context {
 		}
 	}
 
+	/**
+	 * Keeps the id {@code issued} used after the batch that issued it rolled back and took the stored counter back
+	 * with it: a list membership written about the entry on another connection stays, and an entry created with the
+	 * same id would inherit it. The caller holds the repository monitor and no batch connection.
+	 */
+	private void keepCounterAtLeast(long issued) {
+		if (isDeleted()) {
+			return;
+		}
+		// counter alone is not enough: an index load or unpublishIndexes() since the create has lowered or reset it
+		long floor = Math.max(issued, counter);
+		try (RepositoryConnection rc = entry.repository.getConnection()) {
+			if (!rc.hasStatement(null, null, null, false, entry.getSesameEntryURI())) {
+				// The context itself was created in the batch; a counter would be the only graph left of it
+				return;
+			}
+			List<Statement> counters = rc.getStatements(
+					this.resourceURI, RepositoryProperties.counter, null, false, this.resourceURI).stream().toList();
+			if (counters.isEmpty() || ((Literal) counters.getFirst().getObject()).longValue() < floor) {
+				rc.begin();
+				rc.remove(counters, this.resourceURI);
+				rc.add(this.resourceURI, RepositoryProperties.counter, rc.getValueFactory().createLiteral(floor),
+						this.resourceURI);
+				rc.commit();
+			}
+		}
+		synchronized (indexLock) {
+			if (counter != -1 && counter < floor) {
+				counter = floor;
+			}
+			// A scan that read the old counter is discarded and retried, instead of publishing it
+			pendingIndexOpsOverflows++;
+		}
+	}
+
 	/** Whether both indexes are held in memory, so that an op applies to them instead of being buffered. */
 	boolean indexesPublished() {
 		return publishedIndexes() != null;
@@ -907,6 +942,10 @@ public class ContextImpl extends ResourceImpl implements Context {
 				IRI entryUri = vf.createIRI(base + this.id + "/" + RepositoryProperties.ENTRY_PATH + "/" + counter);
 				infoRecord = rc.getStatements(null, null, null, false, entryUri).stream().toList();
 			} while (!infoRecord.isEmpty() || isIdReserved(identity)); // keep counting if a candidate is taken
+			if (!manageTx) {
+				long issued = counter;
+				entry.repositoryManager.runAfterBatchRollback(() -> keepCounterAtLeast(issued));
+			}
 		}
 
 		// resURI - resourceURI
