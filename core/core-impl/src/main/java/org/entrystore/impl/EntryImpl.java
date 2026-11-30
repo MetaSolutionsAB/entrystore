@@ -119,7 +119,7 @@ public class EntryImpl implements Entry {
 	private volatile long fileSize = -1;
 	private volatile String filename;
 	private volatile Boolean hasExplicitAcl;
-	private String originalList;
+	private volatile String originalList;
 	private ProvenanceImpl provenance;
 	@Getter
 	private volatile boolean deleted = false;
@@ -263,6 +263,10 @@ public class EntryImpl implements Entry {
 		//TODO Check so that not a Context is a NamedResource and other restrictions.
 	}
 
+	/**
+	 * Reloads the fields read from the entry graph and drops the values read from it on request; does not rebuild the
+	 * metadata objects, and does nothing if the graph is empty.
+	 */
 	protected void refreshFromRepository(RepositoryConnection rc) throws RepositoryException {
 		loadFromStatements(Iterations.asList(rc.getStatements(null, null, null, false, entryURI)));
 	}
@@ -399,6 +403,9 @@ public class EntryImpl implements Entry {
 		this.writeMetadataPrincipals = writeMetadataPrincipals;
 		this.readResourcePrincipals = readResourcePrincipals;
 		this.writeResourcePrincipals = writeResourcePrincipals;
+		this.hasExplicitAcl = null;
+		this.status = null;
+		this.originalList = null;
 		this.contributors = contributors;
 		this.entryURI = entryURI;
 		this.entryUriCache = null;
@@ -438,7 +445,12 @@ public class EntryImpl implements Entry {
 				+ "> statement; predicates present: " + predicates;
 	}
 
-	private ResourceType getResourceType(Value rt) {
+	/** Whether the type is a graph, resource or entry type, which the entry graph states about the entry itself. */
+	static boolean isBuiltInType(Value type) {
+		return getGraphType(type) != null || getResourceType(type) != null || getEntryType(type) != null;
+	}
+
+	private static ResourceType getResourceType(Value rt) {
 		if (rt.equals(RepositoryProperties.NamedResource)) {
 			return ResourceType.NamedResource;
 		} else if (rt.equals(RepositoryProperties.ResolvableInformationResource)) {
@@ -451,7 +463,7 @@ public class EntryImpl implements Entry {
 		return null;
 	}
 
-	private GraphType getGraphType(Value bt) {
+	private static GraphType getGraphType(Value bt) {
 		if (bt.equals(RepositoryProperties.Context)) {
 			return GraphType.Context;
 		} else if (bt.equals(RepositoryProperties.SystemContext)) {
@@ -478,7 +490,7 @@ public class EntryImpl implements Entry {
 		return null;
 	}
 
-	private EntryType getEntryType(Value rt) {
+	private static EntryType getEntryType(Value rt) {
 		if (rt.equals(RepositoryProperties.Reference)) {
 			return EntryType.Reference;
 		} else if (rt.equals(RepositoryProperties.Link)) {
@@ -1879,14 +1891,17 @@ public class EntryImpl implements Entry {
 	}
 
 	public URI getStatus() {
-		if (this.status == null) {
+		// read once: a reload of the entry resets the field
+		URI cached = this.status;
+		if (cached == null) {
 			// the mime type in the local MD overwrites the mime type in the entry graph
 			Statement st = getStatement(entryURI, RepositoryProperties.status, null);
 			if (st != null) {
-				this.status = URI.create(st.getObject().stringValue());
+				cached = URI.create(st.getObject().stringValue());
+				this.status = cached;
 			}
 		}
-		return this.status;
+		return cached;
 	}
 
 	public void setStatus(URI newStatus) {
@@ -2036,18 +2051,14 @@ public class EntryImpl implements Entry {
 	 * the current context or has since added it to another list or removed it from all lists.
 	 */
 	public String getOriginalList() {
-		if (this.originalList == null) {
+		// read once: a reload of the entry resets the field
+		String list = this.originalList;
+		if (list == null) {
 			Statement st = this.getStatement(this.entryURI, RepositoryProperties.originallyCreatedIn, null);
-			if (st != null && st.getObject() instanceof IRI) {
-				this.originalList = st.getObject().stringValue();
-			} else {
-				this.originalList = "";
-			}
+			list = st != null && st.getObject() instanceof IRI ? st.getObject().stringValue() : "";
+			this.originalList = list;
 		}
-		if (this.originalList.isEmpty()) {
-			return null;
-		}
-		return this.originalList;
+		return list.isEmpty() ? null : list;
 	}
 
 	public void setOriginalListSynchronized(String list, RepositoryConnection rc, ValueFactory vf) throws RepositoryException {

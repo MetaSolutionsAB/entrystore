@@ -24,6 +24,7 @@ import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.ValueFactory;
 import org.eclipse.rdf4j.model.vocabulary.DCTERMS;
 import org.eclipse.rdf4j.model.vocabulary.RDF;
+import org.eclipse.rdf4j.model.vocabulary.XSD;
 import org.eclipse.rdf4j.query.MalformedQueryException;
 import org.eclipse.rdf4j.repository.RepositoryConnection;
 import org.eclipse.rdf4j.repository.RepositoryException;
@@ -58,6 +59,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -397,6 +399,243 @@ public class ContextManagerImplTest extends AbstractCoreTest {
 			return rc.getStatements(listResource, null, null, false, listResource).stream()
 					.filter(statement -> statement.getPredicate().stringValue().startsWith(RDF.NAMESPACE + "_"))
 					.map(statement -> URI.create(statement.getObject().stringValue()))
+					.toList();
+		}
+	}
+
+	/** A kept entry is reloaded in place, so that whoever holds it sees the entry graph the import gave it. */
+	@Test
+	public void importContext_keptEntryHeldInMemoryShowsItsImportedEntryGraph(@TempDir Path tempDataDir)
+			throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		Entry kept = ((Context) contextEntry.getResource()).createLink("_kept", URI.create("http://digg.com/"), null);
+		rm.setCheckForAuthorization(true);
+		User guest = pm.getGuestUser();
+		assertFalse(isAuthorized(guest, kept, AccessProperty.ReadMetadata), "precondition: as the entry was");
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/_kept> {
+					<http://localhost:8181/99/metadata/_kept> <%s> <http://localhost:8181/_principals/resource/_guest> .
+				}
+				""".formatted(RepositoryProperties.Read)));
+
+		assertTrue(isInEntryGraph(kept, kept.getLocalMetadataURI(), RepositoryProperties.Read, guest.getURI()),
+				"precondition: the import moved the statement to the kept entry");
+		assertTrue(isAuthorized(guest, kept, AccessProperty.ReadMetadata));
+	}
+
+	/** The context entry, whose graphs every export holds, is reloaded too, and keeps one modification date. */
+	@Test
+	public void importContext_contextEntryShowsItsImportedEntryGraph(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		Entry kept = ((Context) contextEntry.getResource()).createLink("_kept", URI.create("http://digg.com/"), null);
+		rm.setCheckForAuthorization(true);
+		User guest = pm.getGuestUser();
+		assertFalse(isAuthorized(guest, kept, AccessProperty.ReadMetadata), "precondition: as the context entry was");
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/_contexts/entry/99> {
+					<http://localhost:8181/99> <%s> <http://localhost:8181/_principals/resource/_guest> .
+					<http://localhost:8181/_contexts/entry/99> <%s> "2001-01-01T00:00:00Z"^^<%s> .
+				}
+				""".formatted(RepositoryProperties.Read, RepositoryProperties.Modified, XSD.DATETIME)));
+
+		assertTrue(isInEntryGraph(contextEntry, contextEntry.getResourceURI(), RepositoryProperties.Read,
+				guest.getURI()), "precondition: the import moved the statement to the context entry");
+		// the kept entry states nothing of its own, so the context entry decides
+		assertTrue(isAuthorized(guest, kept, AccessProperty.ReadMetadata));
+		assertEquals(List.of(contextEntry.getModifiedDate()), storedModifiedDates(contextEntry.getEntryURI()));
+	}
+
+	@Test
+	public void importContext_stampsAKeptEntryWhoseEntryGraphItChanged(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		rm.setCheckForAuthorization(false);
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		// created by another user than the importer, whom a stamp with a contributor would record
+		pm.setAuthenticatedUserURI(pm.getPrincipalEntry("Daisy").getResourceURI());
+		Entry kept = ((Context) contextEntry.getResource()).createLink("_kept", URI.create("http://digg.com/"), null);
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Date before = kept.getModifiedDate();
+		// so that the import cannot stamp the same millisecond
+		while (System.currentTimeMillis() <= before.getTime()) {
+			Thread.onSpinWait();
+		}
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/_kept> {
+					<http://localhost:8181/99/metadata/_kept> <%s> <http://localhost:8181/_principals/resource/_guest> .
+					<http://localhost:8181/99/entry/_kept> <%s> "2001-01-01T00:00:00Z"^^<%s> .
+				}
+				""".formatted(RepositoryProperties.Read, RepositoryProperties.Modified, XSD.DATETIME)));
+
+		List<Date> stored = storedModifiedDates(kept.getEntryURI());
+		assertEquals(1, stored.size(), "the kept entry has one modification date, not also the exported one");
+		assertTrue(stored.getFirst().after(before), "stamped by the import");
+		assertEquals(stored.getFirst(), kept.getModifiedDate());
+		assertFalse(isInEntryGraph(kept, kept.getEntryURI(), RepositoryProperties.Contributor,
+				pm.getAdminUser().getURI()), "the import stamps the date without recording the importer");
+	}
+
+	@Test
+	public void importContext_keepsTheDateOfAKeptEntryWhoseEntryGraphItLeavesAsItWas(@TempDir Path tempDataDir)
+			throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		Entry kept = ((Context) contextEntry.getResource()).createLink("_kept", URI.create("http://digg.com/"), null);
+		kept.addAllowedPrincipalsFor(AccessProperty.ReadMetadata, pm.getGuestUser().getURI());
+		Date before = kept.getModifiedDate();
+
+		// repeats what the kept entry holds, besides its date
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/_kept> {
+					<http://localhost:8181/99/metadata/_kept> <%s> <http://localhost:8181/_principals/resource/_guest> .
+					<http://localhost:8181/99/entry/_kept> <%s> "2001-01-01T00:00:00Z"^^<%s> .
+				}
+				""".formatted(RepositoryProperties.Read, RepositoryProperties.Modified, XSD.DATETIME)));
+
+		assertEquals(List.of(before), storedModifiedDates(kept.getEntryURI()));
+		assertEquals(before, kept.getModifiedDate());
+	}
+
+	/** A kept entry keeps its own bookkeeping, and the index names no resource it lacks. */
+	@Test
+	public void importContext_keepsTheBookkeepingOfAKeptEntry(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		Context context = (Context) contextEntry.getResource();
+		Entry kept = context.createLink("_kept", URI.create("http://digg.com/"), null);
+		URI elsewhere = URI.create("http://example.com/elsewhere");
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/_kept> {
+					<http://localhost:8181/99/entry/_kept> <%s> <%s> .
+					<http://localhost:8181/99/entry/_kept> <%s> "not a date" .
+				}
+				""".formatted(RepositoryProperties.resource, elsewhere, RepositoryProperties.Created)));
+
+		assertEquals(URI.create("http://digg.com/"), kept.getResourceURI());
+		assertEquals(List.of("http://digg.com/"), storedObjects(kept.getEntryURI(), RepositoryProperties.resource));
+		assertEquals(1, storedObjects(kept.getEntryURI(), RepositoryProperties.Created).size(),
+				"the kept entry keeps its own creation date");
+		assertTrue(context.getByResourceURI(elsewhere).isEmpty(), "no index entry for a resource the entry lacks");
+	}
+
+	@Test
+	public void importContext_keepsTheResourceOfTheContextEntry(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		URI resource = contextEntry.getResourceURI();
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/_contexts/entry/99> {
+					<http://localhost:8181/_contexts/entry/99> <%s> <http://localhost:8181/other> .
+				}
+				""".formatted(RepositoryProperties.resource)));
+
+		assertEquals(resource, contextEntry.getResourceURI());
+		assertEquals(List.of(resource.toString()),
+				storedObjects(contextEntry.getEntryURI(), RepositoryProperties.resource));
+	}
+
+	/** A type besides the built-in ones, such as a context type clients filter by, is imported. */
+	@Test
+	public void importContext_addsAContextTypeToTheContextEntry(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		URI contextType = URI.create("http://entryscape.com/terms/CatalogContext");
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/_contexts/entry/99> {
+					<http://localhost:8181/99> <%s> <%s> .
+					<http://localhost:8181/99> <%s> <%s> .
+				}
+				""".formatted(RDF.TYPE, contextType, RDF.TYPE, RepositoryProperties.List)));
+
+		assertTrue(isInEntryGraph(contextEntry, contextEntry.getResourceURI(), RDF.TYPE, contextType));
+		assertFalse(isInEntryGraph(contextEntry, contextEntry.getResourceURI(), RDF.TYPE,
+				URI.create(RepositoryProperties.List.stringValue())), "the context entry keeps its built-in type");
+		assertEquals(GraphType.Context, contextEntry.getGraphType());
+	}
+
+	/** Only an entry that already exists keeps its own date; one the import creates gets the exported one. */
+	@Test
+	public void importContext_keepsTheExportedDateOfAnImportedEntry(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/1> {
+					<http://localhost:8181/99/entry/1> <%s> <http://digg.com/> .
+					<http://localhost:8181/99/entry/1> <%s> "2001-01-01T00:00:00Z"^^<%s> .
+				}
+				""".formatted(RepositoryProperties.resource, RepositoryProperties.Modified, XSD.DATETIME)));
+
+		assertEquals(List.of(Date.from(Instant.parse("2001-01-01T00:00:00Z"))),
+				storedModifiedDates(URI.create(contextEntry.getResourceURI() + "/entry/1")));
+	}
+
+	@Test
+	public void importContext_evictsAKeptEntryItCannotReload(@TempDir Path tempDataDir) throws Exception {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		pm.setAuthenticatedUserURI(pm.getAdminUser().getURI());
+		Entry contextEntry = cm.createResource(null, GraphType.Context, null, null);
+		Entry kept = ((Context) contextEntry.getResource()).createLink("_kept", URI.create("http://digg.com/"), null);
+		assertNotNull(rm.getSoftCache().getByEntryURI(kept.getEntryURI()), "precondition: the kept entry is cached");
+		// written past the entry while the import prepares, as the upload's own bookkeeping of the entry is not added
+		((ContextManagerImpl) cm).whileImportPrepares = () -> {
+			ValueFactory vf = rm.getRepository().getValueFactory();
+			IRI entryIRI = vf.createIRI(kept.getEntryURI().toString());
+			try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+				rc.add(entryIRI, RepositoryProperties.Created, vf.createLiteral("not a date"), entryIRI);
+			}
+		};
+
+		cm.importContext(contextEntry, createImportZip(tempDataDir, """
+				<http://localhost:8181/99/entry/_kept> {
+					<http://localhost:8181/99/metadata/_kept> <%s> <http://localhost:8181/_principals/resource/_guest> .
+				}
+				""".formatted(RepositoryProperties.Read)));
+
+		assertNull(rm.getSoftCache().getByEntryURI(kept.getEntryURI()),
+				"the next lookup must load the entry from the store rather than get the instance not reloaded");
+	}
+
+	/** Whether the entry graph in the store holds the statement, bypassing every in-memory copy. */
+	private boolean isInEntryGraph(Entry entry, URI subject, IRI predicate, URI object) {
+		ValueFactory vf = rm.getRepository().getValueFactory();
+		try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+			return rc.hasStatement(vf.createIRI(subject.toString()), predicate, vf.createIRI(object.toString()), false,
+					vf.createIRI(entry.getEntryURI().toString()));
+		}
+	}
+
+	/** The objects of the entry's statements with the predicate in its entry graph in the store. */
+	private List<String> storedObjects(URI entryURI, IRI predicate) {
+		IRI entryIRI = rm.getRepository().getValueFactory().createIRI(entryURI.toString());
+		try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+			return rc.getStatements(entryIRI, predicate, null, false, entryIRI).stream()
+					.map(statement -> statement.getObject().stringValue())
+					.toList();
+		}
+	}
+
+	/** The modification dates the entry graph holds in the store, bypassing every in-memory copy. */
+	private List<Date> storedModifiedDates(URI entryURI) {
+		IRI entryIRI = rm.getRepository().getValueFactory().createIRI(entryURI.toString());
+		try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+			return rc.getStatements(entryIRI, RepositoryProperties.Modified, null, false, entryIRI).stream()
+					.map(statement -> ((Literal) statement.getObject()).calendarValue().toGregorianCalendar().getTime())
 					.toList();
 		}
 	}
