@@ -531,6 +531,7 @@ public class PrincipalManagerImpl extends EntryNamesContext implements Principal
 
 	/**
 	 * Checks if the authenticated user it authorized to perform a specific task on a Entry. The task is defined by an access property.
+	 * {@code SolrReadAccessFilter} and {@code RelatedMetadataAccess} apply the ReadMetadata rule too; keep them in sync.
 	 * @param entry the entry on which to check the specified accessProperty.
 	 * @param accessProperty the access property to check the entry for.
 	 * @throws AuthorizationException if not allowed.

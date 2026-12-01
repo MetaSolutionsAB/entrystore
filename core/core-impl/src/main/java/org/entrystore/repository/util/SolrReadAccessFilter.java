@@ -31,9 +31,10 @@ import java.util.Optional;
 /**
  * Restricts a Solr search to the documents whose entry metadata the caller may read, so that rows, the hit count and
  * facets cover only entries the caller may read. The {@code related.*} fields of a readable entry's document are not
- * checked again: the indexer copies a related entry's metadata into them. It evaluates in Solr what
- * {@link PrincipalManager#checkAuthenticatedUserAuthorized} decides for {@code ReadMetadata}; a change to that check
- * or to the indexed fields this filter reads must be made in both places. With P the caller's
+ * checked again: the indexer copies into them only metadata that every reader of the entry may read. The filter
+ * evaluates in Solr what {@link PrincipalManager#checkAuthenticatedUserAuthorized} decides for {@code ReadMetadata};
+ * {@link RelatedMetadataAccess} applies the same rule to that copy. A change to that check or to the indexed fields
+ * this filter reads must be made in each of these places. With P the caller's
  * {@linkplain PrincipalManager#getAclPrincipalsOfAuthenticatedUser() ACL principals}, a document is readable if
  * <ol>
  *     <li>P names an owner ({@code acl.admin}) of its context entry,</li>
