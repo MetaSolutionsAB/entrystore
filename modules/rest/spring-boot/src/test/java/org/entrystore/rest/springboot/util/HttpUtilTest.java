@@ -469,7 +469,10 @@ class HttpUtilTest {
 			application/xhtml+xml     | false
 			text/xml                  | false
 			application/xml           | false
-			application/json          | false
+			application/json          | true
+			application/json;charset=UTF-8 | true
+			application/ld+json       | false
+			text/json                 | false
 			text/csv                  | false
 			application/javascript    | false
 			application/octet-stream  | false

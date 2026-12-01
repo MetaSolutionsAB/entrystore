@@ -593,6 +593,7 @@ class ResourceIT extends BaseSpec {
 		'application/pdf'          | 'inline'     | null
 		'audio/mpeg'               | 'inline'     | null
 		'video/mp4'                | 'inline'     | null
+		'application/json'         | 'inline'     | null
 		'text/html'                | 'attachment' | 'sandbox'
 		'image/svg+xml'            | 'attachment' | 'sandbox'
 		'application/xhtml+xml'    | 'attachment' | 'sandbox'
