@@ -159,6 +159,8 @@ From `.editorconfig`:
 
 Bitbucket Pipelines (`bitbucket-pipelines.yml`) with Eclipse Temurin 25, building via `./mvnw`. Integration tests use Docker (TestContainers with `TESTCONTAINERS_RYUK_DISABLED=true`).
 
+The Build step runs on `metasolutions/jdk-temurin-ci:25` (`docker/ci/Dockerfile`), which the `ci-image` custom pipeline rebuilds and pushes weekly on a Bitbucket schedule on `develop`. A tool the build needs goes into that Dockerfile, not into an apt line in a step, and reaches the build once `ci-image` has pushed it.
+
 ## Running EntryStore
 
 ```bash
