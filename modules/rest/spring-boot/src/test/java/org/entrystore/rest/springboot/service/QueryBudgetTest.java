@@ -28,7 +28,7 @@ class QueryBudgetTest {
 
 	@Test
 	void count_oneSolutionMoreThanTheMaximum_stopsTheQuery() {
-		QueryBudget budget = new QueryBudget(3, System.nanoTime() + TimeUnit.HOURS.toNanos(1), null);
+		QueryBudget budget = new QueryBudget(3, System.nanoTime() + TimeUnit.HOURS.toNanos(1), null, false);
 		budget.count();
 		budget.count();
 		budget.count();
@@ -38,7 +38,7 @@ class QueryBudgetTest {
 
 	@Test
 	void count_interruptedThread_stopsTheQueryBeforeItsDeadline() {
-		QueryBudget budget = new QueryBudget(1_000_000, System.nanoTime() + TimeUnit.HOURS.toNanos(1), null);
+		QueryBudget budget = new QueryBudget(1_000_000, System.nanoTime() + TimeUnit.HOURS.toNanos(1), null, false);
 		Thread.currentThread().interrupt();
 		try {
 			assertThrows(QueryInterruptedException.class, () -> {
@@ -49,5 +49,16 @@ class QueryBudgetTest {
 		} finally {
 			Thread.interrupted();
 		}
+	}
+
+	@Test
+	void tick_pastTheDeadline_stopsTheQuery() {
+		QueryBudget budget = new QueryBudget(1, System.nanoTime() - 1, null, false);
+
+		assertThrows(QueryInterruptedException.class, () -> {
+			for (int i = 0; i < QueryBudget.DEADLINE_CHECK_INTERVAL; i++) {
+				budget.tick();
+			}
+		});
 	}
 }

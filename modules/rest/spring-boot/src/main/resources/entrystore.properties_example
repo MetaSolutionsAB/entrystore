@@ -574,10 +574,14 @@ entrystore.solr.extract-fulltext=off
 ## matched OPTIONAL also counts its own solution, and patterns joined with a nested group
 ## or subquery count each statement they read. Projecting, filtering, sorting, grouping and
 ## removing duplicates add nothing, but the solutions they read count, so a COUNT(*) over
-## more statements than this is stopped too.
+## more statements than this is stopped too. A triple pattern counts a statement once per
+## context that holds it, on /sparql as on /{context-id}/sparql; with expose-entry-graphs
+## on, a pattern inside GRAPH counts each graph's copy it reads.
 ## A query that produces more is answered 400, or cut off once its result has started
-## streaming. A query can hold up to about this many solutions in memory at once, times
-## max-concurrent-queries, so raise it only together with the heap size.
+## streaming. A query can hold up to about this many solutions in memory at once. In a test
+## on a memory store, a sorted query stopped at the default limit took about 370 MB of
+## heap, about 1.5 GB for the default 4 max-concurrent-queries. Size the heap for that, or
+## lower this limit.
 # entrystore.repository.public.sparql.max-intermediate-solutions=1000000
 ## Shape of a query, checked before it runs; a query outside these limits is answered 400.
 ## EXISTS in an ORDER BY expression is refused too; BIND it and order by the variable.
@@ -589,18 +593,20 @@ entrystore.solr.extract-fulltext=off
 # entrystore.repository.public.sparql.max-path-closures=4
 ## When on, the patterns of a group must be joined through shared variables, and an
 ## OPTIONAL must share a variable with what it extends, which may be one an earlier
-## OPTIONAL binds. A variable BIND computes from another one is shared too, and inside
-## EXISTS, an aggregate and OPTIONAL so are the variables of the enclosing pattern. A
-## VALUES block, a subquery that aggregates without GROUP BY, a BIND without patterns and a
-## triple pattern with a constant subject need not share one.
-# entrystore.repository.public.sparql.reject-cross-products=on|off (default: on)
+## OPTIONAL binds; a query that does not is answered 400 before it runs. A variable BIND
+## computes from another one is shared too, and inside EXISTS, an aggregate and OPTIONAL so
+## are the variables of the enclosing pattern. A VALUES block, a subquery that aggregates
+## without GROUP BY, a BIND without patterns and a triple pattern with a constant subject
+## need not share one. When off, max-intermediate-solutions still bounds such a join.
+# entrystore.repository.public.sparql.reject-cross-products=on|off (default: off)
 ## When on, RDF4J's query circuit breaker rejects new public SPARQL queries while the heap of
 ## the whole JVM is under pressure, and cancels a running one that sorts, groups or removes
 ## duplicates; such a query is answered 503 with Retry-After. Only public SPARQL queries are
 ## rejected or cancelled, but while the heap stays under pressure the breaker also calls
 ## System.gc() every few seconds. Its thresholds are the rdf4j.query.breaker.* system
 ## properties, set through JAVA_TOOL_OPTIONS, for example
-## -Drdf4j.query.breaker.critical.free.mb=256.
+## -Drdf4j.query.breaker.critical.free.mb=256; rdf4j.query.breaker.enabled, if set, must be
+## true, or startup fails.
 # entrystore.repository.public.sparql.heap-breaker=on|off (default: off)
 
 ## RowStore integration

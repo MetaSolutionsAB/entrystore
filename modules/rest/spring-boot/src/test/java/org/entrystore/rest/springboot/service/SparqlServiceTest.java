@@ -102,6 +102,8 @@ class SparqlServiceTest {
 	private static final String FOUR_JOINED_SOLUTIONS = "SELECT ?s WHERE { ?s ?p ?o . ?s ?p ?v }";
 	private static final String FOUR_JOINED_SOLUTIONS_IN_A_GRAPH =
 			"SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o . ?s ?p ?v } }";
+	private static final String COUNT_STATEMENTS = "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }";
+	private static final String COUNT_STATEMENTS_IN_A_GRAPH = "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }";
 	private static final String CONTEXT_ID = "ctx-1";
 	private static final String CONTEXT_URI = "http://example.org/ctx-1";
 	/** The graph of context 1 under the mocked repository URL, which /sparql reads as default graph. */
@@ -782,6 +784,39 @@ class SparqlServiceTest {
 	}
 
 	@Test
+	void runQuery_statementsAlsoInEntryGraphs_countOncePerContext() {
+		addTwoTriplesInAnEntryGraphAndTheContextGraph();
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+		serviceWithMaxIntermediateSolutions(2L).runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, COUNT_STATEMENTS,
+				null, out);
+
+		assertEquals("2", countIn(out));
+	}
+
+	@Test
+	void runQuery_graphPatternOnStatementsAlsoInEntryGraphs_countsOncePerContext() {
+		addTwoTriplesInAnEntryGraphAndTheContextGraph();
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+		serviceWithMaxIntermediateSolutions(2L).runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON,
+				COUNT_STATEMENTS_IN_A_GRAPH, null, out);
+
+		assertEquals("2", countIn(out));
+	}
+
+	@Test
+	void runQuery_moreStatementsAlsoInEntryGraphsThanTheMaximum_answers400() {
+		addTwoTriplesInAnEntryGraphAndTheContextGraph();
+		SparqlService oneSolution = serviceWithMaxIntermediateSolutions(1L);
+
+		CustomResponseException ex = assertThrows(CustomResponseException.class,
+				() -> oneSolution.runQuery(SparqlResultFormat.SPARQL_RESULTS_JSON, COUNT_STATEMENTS, null,
+						new ByteArrayOutputStream()));
+		assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+	}
+
+	@Test
 	void constructor_zeroIntermediateSolutions_throws() {
 		assertThrows(IllegalStateException.class, () -> serviceWithMaxIntermediateSolutions(0L));
 	}
@@ -890,6 +925,24 @@ class SparqlServiceTest {
 			rc.add(vf.createIRI("http://example.org/s"), vf.createIRI("http://example.org/p"), vf.createLiteral("o2"),
 					vf.createIRI(CONTEXT_GRAPH));
 		}
+	}
+
+	/** The triples of {@link #addTwoTriplesOfOneSubject}, also in an entry graph, as PublicRepository stores them. */
+	private static void addTwoTriplesInAnEntryGraphAndTheContextGraph() {
+		addTwoTriplesOfOneSubject();
+		try (RepositoryConnection rc = backingRepository.getConnection()) {
+			ValueFactory vf = rc.getValueFactory();
+			IRI entryGraph = vf.createIRI(CONTEXT_GRAPH + "/metadata/1");
+			rc.add(vf.createIRI("http://example.org/s"), vf.createIRI("http://example.org/p"), vf.createLiteral("o"),
+					entryGraph);
+			rc.add(vf.createIRI("http://example.org/s"), vf.createIRI("http://example.org/p"), vf.createLiteral("o2"),
+					entryGraph);
+		}
+	}
+
+	private static String countIn(ByteArrayOutputStream out) {
+		return new JsonMapper().readTree(out.toByteArray()).path("results").path("bindings").path(0).path("n")
+				.path("value").asText();
 	}
 
 	private static void addFixtureTriple() {

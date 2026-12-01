@@ -86,7 +86,7 @@ public class SparqlQueryShapeGuard {
 	public SparqlQueryShapeGuard(
 			@Value("${entrystore.repository.public.sparql.max-triple-patterns:50}") int maxTriplePatterns,
 			@Value("${entrystore.repository.public.sparql.max-path-closures:4}") int maxPathClosures,
-			@Value("${entrystore.repository.public.sparql.reject-cross-products:true}") boolean rejectCrossProducts) {
+			@Value("${entrystore.repository.public.sparql.reject-cross-products:false}") boolean rejectCrossProducts) {
 		if (maxTriplePatterns <= 0) {
 			throw new IllegalStateException(
 					"entrystore.repository.public.sparql.max-triple-patterns must be > 0, was " + maxTriplePatterns);

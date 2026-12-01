@@ -16,6 +16,7 @@
 
 package org.entrystore.rest.springboot.service;
 
+import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.query.QueryEvaluationException;
 import org.eclipse.rdf4j.query.QueryInterruptedException;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
@@ -41,24 +42,44 @@ final class QueryBudget {
 
 	private final String contextGraphPrefix;
 
+	private final boolean graphPatternsRestricted;
+
 	private long solutions;
 
+	private long uncounted;
+
 	/**
-	 * @param maxSolutions       the solutions the query may produce, as the factory counts them
-	 * @param deadlineNanos      the {@link System#nanoTime()} by which the query must have ended
-	 * @param contextGraphPrefix the prefix {@link ContextGraphRewriter} restricted the query with, or {@code null}
-	 *                           if it did not rewrite the query
+	 * @param maxSolutions            the solutions the query may produce, as the factory counts them
+	 * @param deadlineNanos           the {@link System#nanoTime()} by which the query must have ended
+	 * @param contextGraphPrefix      the prefix {@link ContextGraphRewriter} restricted the query with, or
+	 *                                {@code null} if it did not rewrite the query
+	 * @param graphPatternsRestricted whether the rewrite restricted the patterns inside GRAPH too
 	 */
-	QueryBudget(long maxSolutions, long deadlineNanos, String contextGraphPrefix) {
+	QueryBudget(long maxSolutions, long deadlineNanos, String contextGraphPrefix, boolean graphPatternsRestricted) {
 		this.maxSolutions = maxSolutions;
 		this.deadlineNanos = deadlineNanos;
 		this.contextGraphPrefix = contextGraphPrefix;
+		this.graphPatternsRestricted = graphPatternsRestricted;
 	}
 
 	/** Whether {@code condition} is the context-graph rewrite's condition on {@code graph}, or part of it. */
 	boolean isContextGraphCondition(ValueExpr condition, Var graph) {
 		return contextGraphPrefix != null && graph != null
 				&& ContextGraphRewriter.isContextGraphCondition(condition, graph, contextGraphPrefix);
+	}
+
+	/**
+	 * Whether the rewrite keeps only the context-graph statements of a pattern whose graph is {@code graph}: a
+	 * variable the rewrite added, or, if it restricted GRAPH too, any graph variable.
+	 */
+	boolean restricts(Var graph) {
+		return contextGraphPrefix != null && graph != null && !graph.hasValue()
+				&& (graphPatternsRestricted || ContextGraphRewriter.isHelperGraphVar(graph));
+	}
+
+	/** Whether {@code graph}, the graph a pattern read a statement from, is a context graph. */
+	boolean isContextGraph(Value graph) {
+		return ContextGraphRewriter.isContextGraph(graph, contextGraphPrefix);
 	}
 
 	/**
@@ -75,12 +96,29 @@ final class QueryBudget {
 			throw new SolutionLimitExceededException();
 		}
 		if (solutions % DEADLINE_CHECK_INTERVAL == 0) {
-			if (System.nanoTime() - deadlineNanos > 0) {
-				throw new QueryInterruptedException("SPARQL query exceeded its maximum execution time");
-			}
-			if (Thread.currentThread().isInterrupted()) {
-				throw new QueryInterruptedException("SPARQL query was interrupted");
-			}
+			checkDeadline();
+		}
+	}
+
+	/**
+	 * Notes a statement a pattern read but does not count, such as an entry graph's copy, so that the deadline is
+	 * checked also while a query reads only such statements.
+	 *
+	 * @throws QueryInterruptedException as {@link #count()}, every {@value #DEADLINE_CHECK_INTERVAL} statements
+	 */
+	void tick() {
+		uncounted++;
+		if (uncounted % DEADLINE_CHECK_INTERVAL == 0) {
+			checkDeadline();
+		}
+	}
+
+	private void checkDeadline() {
+		if (System.nanoTime() - deadlineNanos > 0) {
+			throw new QueryInterruptedException("SPARQL query exceeded its maximum execution time");
+		}
+		if (Thread.currentThread().isInterrupted()) {
+			throw new QueryInterruptedException("SPARQL query was interrupted");
 		}
 	}
 

@@ -148,6 +148,19 @@ class BoundedEvaluationStrategyFactoryTest {
 
 	@ParameterizedTest(name = "{0}")
 	@EnumSource(Store.class)
+	void countsAMatchedOptionalTwice(Store store) {
+		repository = repository(store);
+		String optional = PREFIX + "SELECT * WHERE { ?a ex:p ?b OPTIONAL { ?a ex:q ?v } }";
+		QueryBudget budget = budget(1_000_000);
+
+		assertEquals(SUBJECTS, evaluate(optional, budget).size());
+
+		// The right side's statements and the OPTIONAL's solutions; the left side passes through.
+		assertEquals(SUBJECTS / 2 + SUBJECTS, budget.solutions());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Store.class)
 	void countsTheLeftSideOfAnOptionalWithASubqueryOnce(Store store) {
 		repository = repository(store);
 		String optionalSubquery = PREFIX
@@ -167,7 +180,7 @@ class BoundedEvaluationStrategyFactoryTest {
 		long passed = System.nanoTime() - 1;
 
 		QueryEvaluationException thrown = assertThrows(QueryEvaluationException.class,
-				() -> evaluate(EVERY_PAIR + " ORDER BY ?a ?c", new QueryBudget(1_000_000, passed, null)));
+				() -> evaluate(EVERY_PAIR + " ORDER BY ?a ?c", new QueryBudget(1_000_000, passed, null, false)));
 
 		assertTrue(causedBy(thrown, QueryInterruptedException.class), thrown.toString());
 	}
@@ -218,7 +231,7 @@ class BoundedEvaluationStrategyFactoryTest {
 
 	/** A budget of {@code maxSolutions} for a query that the context-graph rewrite did not touch. */
 	private static QueryBudget budget(long maxSolutions) {
-		return new QueryBudget(maxSolutions, inAnHour(), null);
+		return new QueryBudget(maxSolutions, inAnHour(), null, false);
 	}
 
 	private static long inAnHour() {

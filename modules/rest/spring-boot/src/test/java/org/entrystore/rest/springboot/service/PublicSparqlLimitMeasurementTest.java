@@ -169,6 +169,6 @@ class PublicSparqlLimitMeasurementTest {
 		when(repositoryManager.getRepositoryURL()).thenReturn(URI.create(BASE).toURL());
 		return new SparqlService(repositoryManager, mock(ContextService.class), mock(ReservedNamesService.class),
 				10, 64L * 1024 * 1024, 4, exposeEntryGraphs, 1, DEFAULT_MAX_INTERMEDIATE_SOLUTIONS,
-				new SparqlQueryShapeGuard(50, 4, true), new PublicQueryHeapBreaker(false));
+				new SparqlQueryShapeGuard(50, 4, false), new PublicQueryHeapBreaker(false));
 	}
 }

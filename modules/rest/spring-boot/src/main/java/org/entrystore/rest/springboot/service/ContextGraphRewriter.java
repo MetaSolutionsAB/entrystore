@@ -17,6 +17,7 @@
 package org.entrystore.rest.springboot.service;
 
 import org.eclipse.rdf4j.model.IRI;
+import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
 import org.eclipse.rdf4j.model.vocabulary.FN;
 import org.eclipse.rdf4j.query.Dataset;
@@ -42,6 +43,7 @@ import org.eclipse.rdf4j.query.algebra.TupleExpr;
 import org.eclipse.rdf4j.query.algebra.ValueConstant;
 import org.eclipse.rdf4j.query.algebra.ValueExpr;
 import org.eclipse.rdf4j.query.algebra.Var;
+import org.eclipse.rdf4j.query.algebra.VariableScopeChange;
 import org.eclipse.rdf4j.query.algebra.ZeroLengthPath;
 import org.eclipse.rdf4j.query.algebra.helpers.AbstractQueryModelVisitor;
 import org.eclipse.rdf4j.query.impl.SimpleDataset;
@@ -170,6 +172,16 @@ final class ContextGraphRewriter {
 		return restricted;
 	}
 
+	/** Whether {@code graph} is a variable the rewrite added for the graph of a pattern outside GRAPH. */
+	static boolean isHelperGraphVar(Var graph) {
+		return graph.isAnonymous() && graph.getName().startsWith(GRAPH_VAR_PREFIX);
+	}
+
+	/** The test of {@link #isContextGraph(Var, String)}, for the graph a pattern read a statement from. */
+	static boolean isContextGraph(Value graph, String prefix) {
+		return graph instanceof IRI iri && isContextGraph(iri, prefix);
+	}
+
 	/** The same test as {@link #isContextGraph(Var, String)}, for a graph named in a dataset. */
 	private static boolean isContextGraph(IRI graph, String prefix) {
 		String iri = graph.stringValue();
@@ -265,6 +277,7 @@ final class ContextGraphRewriter {
 			graphPattern.replaceWith(filter);
 			filter.setArg(graphPattern);
 			filter.setCondition(condition);
+			takeOverScope(graphPattern, filter);
 		}
 
 		Set<String> helperNames = new HashSet<>();
@@ -279,7 +292,9 @@ final class ContextGraphRewriter {
 			StatementPattern allGraphs = new StatementPattern(StatementPattern.Scope.NAMED_CONTEXTS,
 					pattern.getSubjectVar().clone(), pattern.getPredicateVar().clone(),
 					pattern.getObjectVar().clone(), graph);
-			pattern.replaceWith(new Filter(allGraphs, isContextGraph(graph, contextGraphPrefix)));
+			Filter filter = new Filter(allGraphs, isContextGraph(graph, contextGraphPrefix));
+			pattern.replaceWith(filter);
+			takeOverScope(pattern, filter);
 		}
 
 		for (Group group : distinctSolutionCounts) {
@@ -288,6 +303,17 @@ final class ContextGraphRewriter {
 					.filter(name -> !helperNames.contains(name))
 					.forEach(name -> queryVariables.addElement(new ProjectionElem(name)));
 			group.setArg(new Projection(group.getArg(), queryVariables, true));
+		}
+	}
+
+	/**
+	 * Moves the variable scope of a group of one pattern to the FILTER that replaced the pattern, so that RDF4J
+	 * still joins the group as a group: by a hash join, not row by row.
+	 */
+	private static void takeOverScope(TupleExpr replaced, Filter filter) {
+		if (replaced instanceof VariableScopeChange scoped) {
+			filter.setVariableScopeChange(scoped.isVariableScopeChange());
+			scoped.setVariableScopeChange(false);
 		}
 	}
 

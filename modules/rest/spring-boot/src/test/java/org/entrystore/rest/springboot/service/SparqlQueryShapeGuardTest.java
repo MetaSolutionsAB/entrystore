@@ -27,7 +27,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
-import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -88,6 +88,8 @@ class SparqlQueryShapeGuardTest {
 				Arguments.of("EXISTS in an aggregate joined through a variable an OPTIONAL binds", "SELECT "
 						+ "(SUM(IF(EXISTS { ?s ex:q ?v . ?c ex:name ?n }, 1, 0)) AS ?k) "
 						+ "WHERE { ?s a ex:T OPTIONAL { ?s ex:p ?c } }"),
+				Arguments.of("EXISTS in an OPTIONAL's FILTER joined through both sides", "SELECT * WHERE { ?s a ex:T "
+						+ "OPTIONAL { ?s ex:p ?c FILTER EXISTS { ?c ex:q ?v . ?s ex:r ?w } } }"),
 				Arguments.of("UNION of unrelated patterns", "SELECT * WHERE { { ?a ex:p ?b } UNION { ?c ex:q ?d } }"),
 				Arguments.of("MINUS of unrelated patterns", "SELECT * WHERE { ?a ex:p ?b MINUS { ?c ex:q ?d } }"));
 	}
@@ -113,6 +115,8 @@ class SparqlQueryShapeGuardTest {
 				Arguments.of("in EXISTS",
 						"SELECT * WHERE { ?s ?p ?o FILTER EXISTS { ?a ex:p ?b . ?c ex:q ?d } }"),
 				Arguments.of("in an OPTIONAL", "SELECT * WHERE { ?s ?p ?o OPTIONAL { ?s ex:p ?b . ?c ex:q ?d } }"),
+				Arguments.of("in EXISTS in an OPTIONAL's FILTER", "SELECT * WHERE { ?s ?p ?o "
+						+ "OPTIONAL { ?s ex:p ?b FILTER EXISTS { ?a ex:q ?x . ?c ex:r ?d } } }"),
 				Arguments.of("subquery with GROUP BY", "SELECT * WHERE { "
 						+ "{ SELECT ?x (COUNT(*) AS ?n) WHERE { ?x ex:p ?y } GROUP BY ?x } ?a ex:q ?b }"),
 				Arguments.of("variable shared with one UNION branch only",
@@ -237,26 +241,37 @@ class SparqlQueryShapeGuardTest {
 
 	@Test
 	void maxTriplePatterns_isReadFromItsKey() {
-		withConfiguredGuard("entrystore.repository.public.sparql.max-triple-patterns=1", configured -> {
-			BadRequestException thrown = assertThrows(BadRequestException.class,
-					() -> configured.check(parse(patterns(2))));
-			assertEquals("SPARQL query has more than 1 triple patterns", thrown.getMessage());
-		});
+		SparqlQueryShapeGuard configured = configuredGuard("entrystore.repository.public.sparql.max-triple-patterns=1");
+
+		BadRequestException thrown = assertThrows(BadRequestException.class,
+				() -> configured.check(parse(patterns(2))));
+		assertEquals("SPARQL query has more than 1 triple patterns", thrown.getMessage());
 	}
 
 	@Test
 	void maxPathClosures_isReadFromItsKey() {
-		withConfiguredGuard("entrystore.repository.public.sparql.max-path-closures=1", configured -> {
-			BadRequestException thrown = assertThrows(BadRequestException.class,
-					() -> configured.check(parse(closures(2))));
-			assertEquals("SPARQL query has more than 1 transitive property paths", thrown.getMessage());
-		});
+		SparqlQueryShapeGuard configured = configuredGuard("entrystore.repository.public.sparql.max-path-closures=1");
+
+		BadRequestException thrown = assertThrows(BadRequestException.class,
+				() -> configured.check(parse(closures(2))));
+		assertEquals("SPARQL query has more than 1 transitive property paths", thrown.getMessage());
 	}
 
 	@Test
 	void rejectCrossProducts_isReadFromItsKey() {
-		withConfiguredGuard("entrystore.repository.public.sparql.reject-cross-products=off", configured ->
-				assertDoesNotThrow(() -> configured.check(parse("SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }"))));
+		SparqlQueryShapeGuard configured = configuredGuard(
+				"entrystore.repository.public.sparql.reject-cross-products=on");
+
+		BadRequestException thrown = assertThrows(BadRequestException.class,
+				() -> configured.check(parse("SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }")));
+		assertEquals(UNCONNECTED, thrown.getMessage());
+	}
+
+	@Test
+	void rejectCrossProducts_isOffByDefault() {
+		SparqlQueryShapeGuard configured = configuredGuard();
+
+		assertDoesNotThrow(() -> configured.check(parse("SELECT * WHERE { ?a ?b ?c . ?d ?e ?f }")));
 	}
 
 	@ParameterizedTest(name = "max-triple-patterns={0}, max-path-closures={1}")
@@ -266,11 +281,13 @@ class SparqlQueryShapeGuardTest {
 				() -> new SparqlQueryShapeGuard(maxTriplePatterns, maxPathClosures, true));
 	}
 
-	/** Runs {@code test} with the guard as Spring creates it with {@code property} set. */
-	private static void withConfiguredGuard(String property, Consumer<SparqlQueryShapeGuard> test) {
+	/** The guard as Spring creates it with {@code properties} set. */
+	private static SparqlQueryShapeGuard configuredGuard(String... properties) {
+		AtomicReference<SparqlQueryShapeGuard> guard = new AtomicReference<>();
 		new ApplicationContextRunner().withUserConfiguration(SparqlQueryShapeGuard.class)
-				.withPropertyValues(property)
-				.run(context -> test.accept(context.getBean(SparqlQueryShapeGuard.class)));
+				.withPropertyValues(properties)
+				.run(context -> guard.set(context.getBean(SparqlQueryShapeGuard.class)));
+		return guard.get();
 	}
 
 	/** {@code count} patterns of one subject, so they are connected. */

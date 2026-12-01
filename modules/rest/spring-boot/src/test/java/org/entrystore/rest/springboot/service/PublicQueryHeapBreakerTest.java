@@ -20,6 +20,7 @@ import org.eclipse.rdf4j.http.client.QueryCircuitBreaker;
 import org.eclipse.rdf4j.http.client.QueryCircuitBreaker.CircuitBreakerException;
 import org.eclipse.rdf4j.http.client.QueryExecutionContext;
 import org.eclipse.rdf4j.repository.RepositoryConnection;
+import org.eclipse.rdf4j.repository.RepositoryException;
 import org.eclipse.rdf4j.repository.sail.SailRepository;
 import org.eclipse.rdf4j.sail.memory.MemoryStore;
 import org.junit.jupiter.api.AfterEach;
@@ -38,7 +39,9 @@ import static org.entrystore.rest.springboot.service.HeapBreakerProperties.setFr
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -83,10 +86,26 @@ class PublicQueryHeapBreakerTest {
 	}
 
 	@Test
-	void constructor_onWithTheRdf4jPropertySet_keepsIt() {
-		System.setProperty(QueryCircuitBreaker.ENABLED_PROPERTY, "false");
+	void constructor_onWithTheRdf4jPropertyTrue_keepsIt() {
+		System.setProperty(QueryCircuitBreaker.ENABLED_PROPERTY, "TRUE");
 
 		new PublicQueryHeapBreaker(true);
+
+		assertEquals("TRUE", System.getProperty(QueryCircuitBreaker.ENABLED_PROPERTY));
+	}
+
+	@Test
+	void constructor_onWithTheRdf4jPropertyNotTrue_throws() {
+		System.setProperty(QueryCircuitBreaker.ENABLED_PROPERTY, "on");
+
+		assertThrows(IllegalStateException.class, () -> new PublicQueryHeapBreaker(true));
+	}
+
+	@Test
+	void constructor_offWithTheRdf4jPropertyNotTrue_keepsIt() {
+		System.setProperty(QueryCircuitBreaker.ENABLED_PROPERTY, "false");
+
+		new PublicQueryHeapBreaker(false);
 
 		assertEquals("false", System.getProperty(QueryCircuitBreaker.ENABLED_PROPERTY));
 	}
@@ -115,6 +134,37 @@ class PublicQueryHeapBreakerTest {
 		SparqlBusyException rejected = assertInstanceOf(SparqlBusyException.class, thrown);
 		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, rejected.getStatus());
 		assertEquals("7", rejected.getHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+		assertFalse(Thread.currentThread().isInterrupted());
+	}
+
+	@Test
+	void run_onAndTheEvaluationSucceeds_runsItAndCompletesTheQuery() {
+		boolean[] evaluated = {false};
+		setFreeHeapThresholds("1");
+		int runningBefore = QueryCircuitBreaker.getInstance().snapshotStatus().getActiveQueryCount();
+
+		RuntimeException thrown = runOnWithoutPressure(() -> evaluated[0] = true);
+
+		assertNull(thrown);
+		assertTrue(evaluated[0]);
+		assertEquals(runningBefore, QueryCircuitBreaker.getInstance().snapshotStatus().getActiveQueryCount());
+		assertFalse(Thread.currentThread().isInterrupted());
+	}
+
+	@Test
+	void run_onAndCancelledQueryFailsOnItsConnection_answers503() {
+		RepositoryException closed = new RepositoryException("connection closed");
+
+		RuntimeException thrown = runOnWithoutPressure(() -> {
+			try {
+				checkpointUnderPressure();
+			} catch (CircuitBreakerException cancelled) {
+				throw closed;
+			}
+		});
+
+		SparqlBusyException rejected = assertInstanceOf(SparqlBusyException.class, thrown);
+		assertSame(closed, rejected.getSuppressed()[0]);
 		assertFalse(Thread.currentThread().isInterrupted());
 	}
 

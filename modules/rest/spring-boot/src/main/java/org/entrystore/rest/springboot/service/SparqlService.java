@@ -284,6 +284,7 @@ public class SparqlService {
 			query.setIncludeInferred(false);
 
 			String contextGraphPrefix = null;
+			boolean graphPatternsRestricted = false;
 			if (namedGraphUri != null) {
 				IRI contextURI = rc.getValueFactory().createIRI(namedGraphUri);
 				log.debug("Restricting query to named graph {}", contextURI);
@@ -294,6 +295,7 @@ public class SparqlService {
 			} else if (!exposeEntryGraphs) {
 				// Evaluation reads this algebra and dataset, so the restriction applies with the limits set above.
 				contextGraphPrefix = contextUriPrefix();
+				graphPatternsRestricted = parsedQuery.getDataset() == null;
 				ContextGraphRewriter.hideEntryGraphs(parsedQuery, contextGraphPrefix);
 			} else if (parsedQuery.getDataset() == null) {
 				contextGraphPrefix = contextUriPrefix();
@@ -307,7 +309,7 @@ public class SparqlService {
 					LOGGED_QUERY_PREFIX_LENGTH, truncate(queryString, LOGGED_QUERY_PREFIX_LENGTH));
 			long before = System.nanoTime();
 			QueryBudget budget = new QueryBudget(maxIntermediateSolutions,
-					before + TimeUnit.SECONDS.toNanos(maxExecutionTime), contextGraphPrefix);
+					before + TimeUnit.SECONDS.toNanos(maxExecutionTime), contextGraphPrefix, graphPatternsRestricted);
 			ScopedValue.where(QueryBudget.CURRENT, budget)
 					.run(() -> heapBreaker.run(queryString, rc, () -> query.evaluate(resultHandler)));
 			log.debug("SPARQL query execution took {} ms with {} intermediate solutions",

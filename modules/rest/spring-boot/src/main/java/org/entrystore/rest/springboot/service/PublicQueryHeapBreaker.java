@@ -43,16 +43,21 @@ public class PublicQueryHeapBreaker {
 
 	/**
 	 * @param enabled when on, sets {@code rdf4j.query.breaker.enabled=true} unless that system property is already set
+	 * @throws IllegalStateException when on and that system property is set to a value RDF4J does not read as true,
+	 *                               which would turn the breaker off
 	 */
 	public PublicQueryHeapBreaker(
 			@Value("${entrystore.repository.public.sparql.heap-breaker:false}") boolean enabled) {
 		this.enabled = enabled;
 		if (enabled) {
-			if (System.getProperty(QueryCircuitBreaker.ENABLED_PROPERTY) == null) {
+			String breakerEnabled = System.getProperty(QueryCircuitBreaker.ENABLED_PROPERTY);
+			if (breakerEnabled == null) {
 				System.setProperty(QueryCircuitBreaker.ENABLED_PROPERTY, "true");
+			} else if (!Boolean.parseBoolean(breakerEnabled)) {
+				throw new IllegalStateException("entrystore.repository.public.sparql.heap-breaker is on, but "
+						+ QueryCircuitBreaker.ENABLED_PROPERTY + "=" + breakerEnabled + " turns RDF4J's breaker off");
 			}
-			log.info("Public SPARQL heap breaker is on; {}={}", QueryCircuitBreaker.ENABLED_PROPERTY,
-					System.getProperty(QueryCircuitBreaker.ENABLED_PROPERTY));
+			log.info("Public SPARQL heap breaker is on");
 		}
 	}
 
