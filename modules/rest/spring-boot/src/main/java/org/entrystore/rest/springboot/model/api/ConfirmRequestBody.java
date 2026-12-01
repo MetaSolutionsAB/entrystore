@@ -17,8 +17,9 @@
 package org.entrystore.rest.springboot.model.api;
 
 /**
- * Body of a sign-up / password-reset confirmation request. The user re-enters the email and password
- * they chose when initiating the flow; {@code confirm} is the token from the emailed link.
+ * Body of a sign-up / password-reset confirmation request. {@code confirm} is the token from the emailed link.
+ * A sign-up is confirmed with the email and password chosen at sign-up, a password reset with the account's
+ * email and the new password. In legacy confirmation mode only {@code confirm} is read.
  */
 public record ConfirmRequestBody(
 	String confirm,

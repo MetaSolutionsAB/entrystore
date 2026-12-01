@@ -38,6 +38,7 @@ import org.entrystore.rest.springboot.configuration.AuthEmailExecutorConfigurati
 import org.entrystore.rest.springboot.configuration.ConfirmationUrlProperties;
 import org.entrystore.rest.springboot.model.api.PwResetRequestBody;
 import org.entrystore.rest.springboot.model.api.SignupRequestBody;
+import org.entrystore.rest.springboot.model.auth.ConfirmationResult;
 import org.entrystore.rest.springboot.model.auth.SignupInfo;
 import org.entrystore.rest.springboot.model.exception.BadRequestHtmlException;
 import org.entrystore.rest.springboot.model.exception.CustomResponseException;
@@ -486,6 +487,35 @@ class AuthServiceTest {
 
 		assertEquals("Password reset was successful.", message);
 		assertEquals(Set.of("form", "saml"), expiredSessionIds(sessions));
+	}
+
+	@Test
+	void confirmPassword_legacyMode_setsThePasswordChosenWithTheRequest() {
+		SignupTokenCache tokens = new SignupTokenCache(Ticker.systemTicker());
+		PrincipalManager principalManager = principalManagerNaming(USER_URI, ADA);
+		AuthService service = new AuthService(null, principalManager, null, null, null, tokens, null, emailValidator,
+				mock(EmailSender.class), new SessionRegistryImpl(), null,
+				new PasswordResetRateLimiter(0, Duration.ofHours(1), Ticker.systemTicker()), null, meterRegistry,
+				new MockEnvironment(), executor, executor);
+		ReflectionTestUtils.setField(service, "confirmationLegacy", true);
+		Entry account = mock(Entry.class);
+		User user = userAt(USER_URI);
+		when(account.getGraphType()).thenReturn(GraphType.User);
+		when(account.getResource()).thenReturn(user);
+		when(user.setSaltedHashedSecret("salted-hash")).thenReturn(true);
+		when(principalManager.getPrincipalEntry(ADA)).thenReturn(account);
+		SignupInfo reset = new SignupInfo();
+		reset.setEmail(ADA);
+		reset.setSaltedHashedPassword("salted-hash");
+		reset.setExpirationDate(new Date(System.currentTimeMillis() + Duration.ofDays(1).toMillis()));
+		tokens.putToken("reset-token", reset);
+
+		ConfirmationResult result = service.confirmPassword(new MockHttpServletRequest(), "reset-token",
+				"someone.else@example.org", "Another-Passw0rd-123", "Password reset");
+
+		assertTrue(result.success());
+		verify(user).setSaltedHashedSecret("salted-hash");
+		assertNull(tokens.getTokenValue("reset-token"));
 	}
 
 	@Test

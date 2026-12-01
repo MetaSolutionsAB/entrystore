@@ -33,7 +33,9 @@ import static java.net.HttpURLConnection.HTTP_NOT_FOUND
 import static java.net.HttpURLConnection.HTTP_NO_CONTENT
 import static java.net.HttpURLConnection.HTTP_OK
 import static java.net.HttpURLConnection.HTTP_SEE_OTHER
+import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import static java.net.HttpURLConnection.HTTP_UNAVAILABLE
+import static org.entrystore.rest.springboot.filter.CacheControlFilter.CACHE_CONTROL_CREDENTIALS
 
 class PasswordResetResourceIT extends BaseSpec {
 
@@ -275,7 +277,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		resetPasswordConn.getResponseCode() == HTTP_OK
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + extractConfirmationToken(greenMail))
+		def confirmConn = confirmPasswordReset(extractConfirmationToken(greenMail))
 
 		then:
 		confirmConn.getResponseCode() == HTTP_OK
@@ -439,7 +441,69 @@ class PasswordResetResourceIT extends BaseSpec {
 		html.contains('data-sitekey="it-recaptcha-site-key"')
 	}
 
-	def "GET /auth/pwreset should confirm password reset for a valid token"() {
+	def "GET /auth/pwreset with a valid token should show the confirmation page and change nothing"() {
+		given: 'a logged-in user for whom a password reset was requested'
+		def username = 'userResetPageOnly@test.com'
+		def oldPassword = 'oldPass12345'
+		UserUtil.createUserWithPassword(username, oldPassword)
+		def oldLoginBody = createFormBody([auth_username: username, auth_password: oldPassword])
+		def loginConn = EntryStoreClient.postRequest('/auth/cookie', oldLoginBody, '', 'application/x-www-form-urlencoded')
+		assert loginConn.getResponseCode() == HTTP_OK
+		def cookie = EntryStoreClient.findSetCookie(loginConn, 'auth_token')
+		assert EntryStoreClient.postRequest('/auth/pwreset', createPwResetBody(username)).getResponseCode() == HTTP_OK
+		// Mail 0 tells the user that the password was set
+		def token = extractConfirmationToken(greenMail, 1)
+
+		when:
+		def pageConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token, '', 'text/html')
+
+		then: 'the page carries the token and a Confirm button, and asks for no credentials'
+		pageConn.getResponseCode() == HTTP_OK
+		pageConn.getHeaderField('Cache-Control') == CACHE_CONTROL_CREDENTIALS
+		def html = pageConn.inputStream.text
+		html.contains('action="/store/auth/pwreset/confirm"')
+		html.contains('name="confirm" value="' + token + '"')
+		html.contains('<input type="submit" value="Confirm"')
+		!html.contains('name="password"')
+		!html.contains('name="email"')
+
+		and: 'the session and the old password still work, and no password-change mail went out'
+		EntryStoreClient.getRequest('/auth/user', null, null, [Cookie: cookie]).getResponseCode() == HTTP_OK
+		EntryStoreClient.postRequest('/auth/cookie', oldLoginBody, '', 'application/x-www-form-urlencoded')
+				.getResponseCode() == HTTP_OK
+		!greenMail.waitForIncomingEmail(500, 3)
+
+		and: 'the link can still be confirmed'
+		confirmPasswordReset(token).getResponseCode() == HTTP_OK
+	}
+
+	def "POST /auth/pwreset/confirm should set the password chosen with the request, whatever password is posted"() {
+		given:
+		def username = 'userResetPostedPassword@test.com'
+		def postedPassword = 'postedPass12345'
+		UserUtil.createUser(username)
+		assert EntryStoreClient.postRequest('/auth/pwreset', createPwResetBody(username)).getResponseCode() == HTTP_OK
+		def token = extractConfirmationToken(greenMail)
+		def confirmBody = JsonOutput.toJson([confirm: token, email: username, password: postedPassword])
+
+		when:
+		def confirmConn = EntryStoreClient.postRequest('/auth/pwreset/confirm', confirmBody)
+
+		then:
+		confirmConn.getResponseCode() == HTTP_OK
+		confirmConn.inputStream.text.contains('Password reset was successful.')
+
+		and: 'the password chosen with the request logs in, the posted one does not'
+		login(username, newPassword).getResponseCode() == HTTP_OK
+		login(username, postedPassword).getResponseCode() == HTTP_UNAUTHORIZED
+	}
+
+	private static HttpURLConnection login(String username, String password) {
+		def loginBody = createFormBody([auth_username: username, auth_password: password])
+		return EntryStoreClient.postRequest('/auth/cookie', loginBody, '', 'application/x-www-form-urlencoded')
+	}
+
+	def "POST /auth/pwreset/confirm should confirm password reset for a valid token"() {
 		given:
 		def username = 'userResetConfirm@test.com'
 		UserUtil.createUser(username)
@@ -449,7 +513,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_OK
@@ -464,7 +528,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		message.getAllRecipients().contains(new InternetAddress(username.toLowerCase()))
 	}
 
-	def "GET /auth/pwreset should not confirm password reset for an invalid token"() {
+	def "POST /auth/pwreset/confirm should not confirm password reset for an invalid token"() {
 		given:
 		def username = 'userResetInvalidToken@test.com'
 		UserUtil.createUser(username)
@@ -477,7 +541,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		def token = "something123"
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -485,7 +549,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('The confirmation token is invalid or has been used already.')
 	}
 
-	def "GET /auth/pwreset should not confirm password reset for a non-existing user"() {
+	def "POST /auth/pwreset/confirm should not confirm password reset for a non-existing user"() {
 		given:
 		def username = 'userResetNotExisting@test.com'
 		def user = UserUtil.createUser(username)
@@ -499,7 +563,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		assert EntryStoreClient.getRequest('/_principals/entry/' + entryId).getResponseCode() == HTTP_NOT_FOUND
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_NOT_FOUND
@@ -507,7 +571,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('User with provided email address does not exist.')
 	}
 
-	def "GET /auth/pwreset should not confirm a password reset when the address has become a group's name"() {
+	def "POST /auth/pwreset/confirm should not confirm a password reset when the address has become a group's name"() {
 		given:
 		def username = 'userresetbecamegroup@test.com'
 		def user = UserUtil.createUser(username)
@@ -520,7 +584,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		nameGroup(createContext([:]), username)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_NOT_FOUND
@@ -528,7 +592,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('User with provided email address does not exist.')
 	}
 
-	def "GET /auth/pwreset should not confirm password reset for already used token"() {
+	def "POST /auth/pwreset/confirm should not confirm password reset for already used token"() {
 		given:
 		def username = 'userResetAlreadyUsedToken@test.com'
 		UserUtil.createUser(username)
@@ -536,10 +600,10 @@ class PasswordResetResourceIT extends BaseSpec {
 		assert EntryStoreClient.postRequest('/auth/pwreset', requestBody).getResponseCode() == HTTP_OK
 		assert greenMail.waitForIncomingEmail(5000, 1)
 		def token = extractConfirmationToken(greenMail)
-		assert EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token).getResponseCode() == HTTP_OK
+		assert confirmPasswordReset(token).getResponseCode() == HTTP_OK
 
 		when:
-		def confirmAgainConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmAgainConn = confirmPasswordReset(token)
 
 		then:
 		confirmAgainConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -547,7 +611,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		confirmAgainConn.errorStream.text.contains('The confirmation token is invalid or has been used already.')
 	}
 
-	def "GET /auth/pwreset should not confirm password reset for another token that was generated before a password change was successful"() {
+	def "POST /auth/pwreset/confirm should not confirm password reset for another token that was generated before a password change was successful"() {
 		given:
 		def username = 'userResetOldToken@test.com'
 		UserUtil.createUser(username)
@@ -558,10 +622,10 @@ class PasswordResetResourceIT extends BaseSpec {
 		assert EntryStoreClient.postRequest('/auth/pwreset', requestBody).getResponseCode() == HTTP_OK
 		assert greenMail.waitForIncomingEmail(5000, 2)
 		def newToken = extractConfirmationToken(greenMail, 1)
-		assert EntryStoreClient.getRequest('/auth/pwreset?confirm=' + newToken).getResponseCode() == HTTP_OK
+		assert confirmPasswordReset(newToken).getResponseCode() == HTTP_OK
 
 		when:
-		def oldConfirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + oldToken)
+		def oldConfirmConn = confirmPasswordReset(oldToken)
 
 		then:
 		oldConfirmConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -569,7 +633,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		oldConfirmConn.errorStream.text.contains('The confirmation token is invalid or has been used already.')
 	}
 
-	def "GET /auth/pwreset should not remove tokens of another user"() {
+	def "POST /auth/pwreset/confirm should not remove tokens of another user"() {
 		given:
 		def username1 = 'user1ResetOldToken@test.com'
 		UserUtil.createUser(username1)
@@ -585,10 +649,10 @@ class PasswordResetResourceIT extends BaseSpec {
 		assert EntryStoreClient.postRequest('/auth/pwreset', request2Body).getResponseCode() == HTTP_OK
 		assert greenMail.waitForIncomingEmail(5000, 2)
 		def user2Token = extractConfirmationToken(greenMail, 1)
-		assert EntryStoreClient.getRequest('/auth/pwreset?confirm=' + user1Token).getResponseCode() == HTTP_OK
+		assert confirmPasswordReset(user1Token).getResponseCode() == HTTP_OK
 
 		when:
-		def user2ConfirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + user2Token)
+		def user2ConfirmConn = confirmPasswordReset(user2Token)
 
 		then:
 		user2ConfirmConn.getResponseCode() == HTTP_OK
@@ -596,7 +660,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		user2ConfirmConn.inputStream.text.contains('Password reset was successful.')
 	}
 
-	def "GET /auth/pwreset should confirm password reset and redirect to provided permitted url"() {
+	def "POST /auth/pwreset/confirm should confirm password reset and redirect to provided permitted url"() {
 		given:
 		def username = 'userResetSuccessUrlPermitted@test.com'
 		UserUtil.createUser(username)
@@ -612,14 +676,14 @@ class PasswordResetResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlSuccess
 	}
 
-	def "GET /auth/pwreset should confirm password reset and not redirect to provided not permitted url"() {
+	def "POST /auth/pwreset/confirm should confirm password reset and not redirect to provided not permitted url"() {
 		given:
 		def username = 'userResetSuccessUrlNotPermitted@test.com'
 		UserUtil.createUser(username)
@@ -635,14 +699,14 @@ class PasswordResetResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_OK
 		confirmConn.getHeaderField('Location') == null
 	}
 
-	def "GET /auth/pwreset should not confirm password reset for a non-existing user and redirect to failure url"() {
+	def "POST /auth/pwreset/confirm should not confirm password reset for a non-existing user and redirect to failure url"() {
 		given:
 		def username = 'userResetNotExistingFailureUrl@test.com'
 		def user = UserUtil.createUser(username)
@@ -662,7 +726,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		assert EntryStoreClient.getRequest('/_principals/entry/' + entryId).getResponseCode() == HTTP_NOT_FOUND
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_SEE_OTHER

@@ -286,8 +286,8 @@ entrystore.data.folder=/srv/entrystore/files/
 # entrystore.auth.password-change.email.template=/path/to/template.html
 
 ## Sign-up / password-reset confirmation behaviour.
-## Legacy (default): clicking the emailed confirmation link immediately activates the account or
-## applies the password change.
+## Legacy (default): the emailed confirmation link opens a page with a Confirm button, which activates
+## the account or applies the password change.
 ## New (legacy=false): after clicking the link the user must prove they initiated the request before
 ## anything happens — sign-up requires re-entering the chosen email + password; password reset
 ## requires the email, then lets the user choose a new password on the confirmation form. The token

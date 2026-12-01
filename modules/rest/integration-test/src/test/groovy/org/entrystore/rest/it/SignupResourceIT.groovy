@@ -36,6 +36,7 @@ import static java.net.HttpURLConnection.HTTP_OK
 import static java.net.HttpURLConnection.HTTP_SEE_OTHER
 import static java.net.HttpURLConnection.HTTP_UNAVAILABLE
 import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED
+import static org.entrystore.rest.springboot.filter.CacheControlFilter.CACHE_CONTROL_CREDENTIALS
 
 class SignupResourceIT extends BaseSpec {
 
@@ -474,7 +475,7 @@ class SignupResourceIT extends BaseSpec {
 		given: 'an account made by sign-up, so it carries the name given then'
 		def username = 'userSignupExisting@test.com'
 		assert EntryStoreClient.postRequest('/auth/signup', signupBody(username)).getResponseCode() == HTTP_OK
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + extractConfirmationToken(greenMail)).getResponseCode() == HTTP_CREATED
+		assert confirmSignup(extractConfirmationToken(greenMail)).getResponseCode() == HTTP_CREATED
 		def newUsername = 'userSignupNotExisting@test.com'
 		def newUserConn = EntryStoreClient.postRequest('/auth/signup', signupBody(newUsername))
 		def newUserBody = newUserConn.inputStream.text.replace(newUsername.toLowerCase(), '<EMAIL>')
@@ -567,7 +568,30 @@ class SignupResourceIT extends BaseSpec {
 		html.contains('data-sitekey="it-recaptcha-site-key"')
 	}
 
-	def "GET /auth/signup should confirm creating new user after signing up with a valid token"() {
+	def "GET /auth/signup with a valid token should show the confirmation page and create no account"() {
+		given:
+		def username = 'userSignupPageOnly@test.com'
+		assert EntryStoreClient.postRequest('/auth/signup', signupBody(username)).getResponseCode() == HTTP_OK
+		def token = extractConfirmationToken(greenMail)
+
+		when:
+		def pageConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token, '', 'text/html')
+
+		then: 'the page carries the token and a Confirm button, and asks for no credentials'
+		pageConn.getResponseCode() == HTTP_OK
+		pageConn.getHeaderField('Cache-Control') == CACHE_CONTROL_CREDENTIALS
+		def html = pageConn.inputStream.text
+		html.contains('action="/store/auth/signup/confirm"')
+		html.contains('name="confirm" value="' + token + '"')
+		html.contains('<input type="submit" value="Confirm"')
+		!html.contains('name="password"')
+		!html.contains('name="email"')
+
+		and: 'confirming still creates the account, which an existing account or a used link would refuse'
+		confirmSignup(token).getResponseCode() == HTTP_CREATED
+	}
+
+	def "POST /auth/signup/confirm should confirm creating new user after signing up with a valid token"() {
 		given:
 		def username = 'userSignupConfirm@test.com'
 		def requestBody = signupBody(username)
@@ -575,7 +599,7 @@ class SignupResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_CREATED
@@ -584,7 +608,7 @@ class SignupResourceIT extends BaseSpec {
 		greenMail.getReceivedMessages().size() == 1
 	}
 
-	def "GET /auth/signup should reject a token minted before an admin cleared the signup-tokens cache"() {
+	def "POST /auth/signup/confirm should reject a token minted before an admin cleared the signup-tokens cache"() {
 		given:
 		def requestBody = signupBody('userSignupClearedCache@test.com')
 		assert EntryStoreClient.postRequest('/auth/signup', requestBody).getResponseCode() == HTTP_OK
@@ -592,7 +616,7 @@ class SignupResourceIT extends BaseSpec {
 		assert EntryStoreClient.deleteRequest('/management/caches/signup-tokens', null).getResponseCode() == HTTP_NO_CONTENT
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -600,15 +624,14 @@ class SignupResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('Invalid confirmation link.')
 	}
 
-	def "GET /auth/signup should confirm creating new user when the browser sends the cookie of an unknown session"() {
+	def "POST /auth/signup/confirm should confirm creating new user when the browser sends the cookie of an unknown session"() {
 		given:
 		def requestBody = signupBody('userSignupConfirmStaleCookie@test.com')
 		assert EntryStoreClient.postRequest('/auth/signup', requestBody).getResponseCode() == HTTP_OK
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token, '', 'text/html',
-				[Cookie: 'auth_token=unknownToken'])
+		def confirmConn = confirmSignup(token, '', [Cookie: 'auth_token=unknownToken'])
 
 		then:
 		confirmConn.getResponseCode() == HTTP_CREATED
@@ -616,7 +639,7 @@ class SignupResourceIT extends BaseSpec {
 		EntryStoreClient.expiredCookies(confirmConn, 'auth_token').keySet() == ['/store', '/store/'] as Set
 	}
 
-	def "GET /auth/signup should not confirm creating new user after signing up with an invalid token"() {
+	def "POST /auth/signup/confirm should not confirm creating new user after signing up with an invalid token"() {
 		given:
 		def username = 'userSignupConfirmBadToken@test.com'
 		def requestBody = signupBody(username)
@@ -626,7 +649,7 @@ class SignupResourceIT extends BaseSpec {
 		def token = 'something123'
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -636,16 +659,16 @@ class SignupResourceIT extends BaseSpec {
 		body.contains('<a href="' + EntryStoreClient.baseUrl + '"')
 	}
 
-	def "GET /auth/signup should not confirm creating new user after signing up with already used token"() {
+	def "POST /auth/signup/confirm should not confirm creating new user after signing up with already used token"() {
 		given:
 		def username = 'userSignupConfirmUsedToken@test.com'
 		def requestBody = signupBody(username)
 		assert EntryStoreClient.postRequest('/auth/signup', requestBody).getResponseCode() == HTTP_OK
 		def token = extractConfirmationToken(greenMail)
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + token).getResponseCode() == HTTP_CREATED
+		assert confirmSignup(token).getResponseCode() == HTTP_CREATED
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_BAD_REQUEST
@@ -653,7 +676,7 @@ class SignupResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('Invalid confirmation link.')
 	}
 
-	def "GET /auth/signup should not confirm if the user was created after the sign-up"() {
+	def "POST /auth/signup/confirm should not confirm if the user was created after the sign-up"() {
 		given:
 		def username = 'userSignupConfirmExisting@test.com'
 		def requestBody = signupBody(username)
@@ -662,7 +685,7 @@ class SignupResourceIT extends BaseSpec {
 		UserUtil.createUser(username)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_CONFLICT
@@ -670,7 +693,7 @@ class SignupResourceIT extends BaseSpec {
 		confirmConn.errorStream.text.contains('User with submitted email address exists already.')
 	}
 
-	def "GET /auth/signup should not confirm user signup for another token that was generated before another user signup was successful"() {
+	def "POST /auth/signup/confirm should not confirm user signup for another token that was generated before another user signup was successful"() {
 		given:
 		def username = 'userConfirmOldToken@test.com'
 		def requestBody = signupBody(username)
@@ -678,10 +701,10 @@ class SignupResourceIT extends BaseSpec {
 		def oldToken = extractConfirmationToken(greenMail)
 		assert EntryStoreClient.postRequest('/auth/signup', requestBody).getResponseCode() == HTTP_OK
 		def newToken = extractConfirmationToken(greenMail, 1)
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + newToken).getResponseCode() == HTTP_CREATED
+		assert confirmSignup(newToken).getResponseCode() == HTTP_CREATED
 
 		when:
-		def oldConfirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + oldToken)
+		def oldConfirmConn = confirmSignup(oldToken)
 
 		then:
 		oldConfirmConn.getResponseCode() == HTTP_CONFLICT
@@ -689,7 +712,7 @@ class SignupResourceIT extends BaseSpec {
 		oldConfirmConn.errorStream.text.contains('User with submitted email address exists already.')
 	}
 
-	def "GET /auth/signup should not remove tokens of another user"() {
+	def "POST /auth/signup/confirm should not remove tokens of another user"() {
 		given:
 		def username1 = 'user1SignupOldToken@test.com'
 		def request1Body = signupBody(username1)
@@ -700,10 +723,10 @@ class SignupResourceIT extends BaseSpec {
 		def user1Token = extractConfirmationToken(greenMail)
 		assert EntryStoreClient.postRequest('/auth/signup', request2Body).getResponseCode() == HTTP_OK
 		def user2Token = extractConfirmationToken(greenMail, 1)
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + user1Token).getResponseCode() == HTTP_CREATED
+		assert confirmSignup(user1Token).getResponseCode() == HTTP_CREATED
 
 		when:
-		def user2ConfirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + user2Token)
+		def user2ConfirmConn = confirmSignup(user2Token)
 
 		then:
 		user2ConfirmConn.getResponseCode() == HTTP_CREATED
@@ -711,7 +734,7 @@ class SignupResourceIT extends BaseSpec {
 		user2ConfirmConn.inputStream.text.contains('Sign-up successful.')
 	}
 
-	def "GET /auth/signup should confirm user signup and redirect to provided permitted url"() {
+	def "POST /auth/signup/confirm should confirm user signup and redirect to provided permitted url"() {
 		given:
 		def urlSuccess = EntryStoreClient.origin + '/123'
 		def username = 'userSignupSuccessUrlPermitted@test.com'
@@ -720,14 +743,14 @@ class SignupResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlSuccess
 	}
 
-	def "GET /auth/signup should confirm user signup and not redirect to provided not permitted url"() {
+	def "POST /auth/signup/confirm should confirm user signup and not redirect to provided not permitted url"() {
 		given:
 		def urlSuccess = 'https://example.org/store/blabla/999'
 		def username = 'userSignupSuccessUrlNotPermitted@test.com'
@@ -736,14 +759,14 @@ class SignupResourceIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_CREATED
 		confirmConn.getHeaderField('Location') == null
 	}
 
-	def "GET /auth/signup should not confirm user signup and redirect to failure url"() {
+	def "POST /auth/signup/confirm should not confirm user signup and redirect to failure url"() {
 		given: 'the user was created after the sign-up'
 		def username = 'userSignupFailureUrl@test.com'
 		def urlfailure = EntryStoreClient.origin + '/123'
@@ -753,7 +776,7 @@ class SignupResourceIT extends BaseSpec {
 		UserUtil.createUser(username)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_SEE_OTHER
@@ -771,7 +794,7 @@ class SignupResourceIT extends BaseSpec {
 		then:
 		signupConn.getResponseCode() == HTTP_OK
 		def token = extractConfirmationToken(greenMail)
-		EntryStoreClient.getRequest('/auth/signup?confirm=' + token).getResponseCode() == HTTP_CREATED
+		confirmSignup(token).getResponseCode() == HTTP_CREATED
 
 		def info = EntryStoreClient.getRequest('/auth/user', username)
 		def infoRespJson = JSON_PARSER.parseText(info.inputStream.text)
@@ -827,7 +850,7 @@ class SignupResourceIT extends BaseSpec {
 		then:
 		signupConn.getResponseCode() == HTTP_OK
 		def token = extractConfirmationToken(greenMail)
-		EntryStoreClient.getRequest('/auth/signup?confirm=' + token).getResponseCode() == HTTP_CREATED
+		confirmSignup(token).getResponseCode() == HTTP_CREATED
 
 		def info = EntryStoreClient.getRequest('/auth/user', username)
 		def infoRespJson = JSON_PARSER.parseText(info.inputStream.text)
@@ -856,7 +879,7 @@ class SignupResourceIT extends BaseSpec {
 
 		when: "signup is confirmed"
 		def token = extractConfirmationToken(greenMail)
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + token, '').getResponseCode() == HTTP_CREATED
+		assert confirmSignup(token, '').getResponseCode() == HTTP_CREATED
 
 		then: "User should be able to login"
 		def info = EntryStoreClient.getRequest('/auth/user', username)

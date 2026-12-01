@@ -71,7 +71,10 @@ public class AuthController {
 	private static final String SIGNUP_TITLE = "Sign-up";
 	private static final String PASSWORD_RESET_TITLE = "Password reset";
 
-	/** Per-flow attributes for the shared {@code confirm_form} template (new confirmation mode). */
+	/**
+	 * Per-flow attributes for the shared {@code confirm_form} template. A form without a {@code passwordLabel} asks
+	 * for no credentials, as in legacy confirmation mode.
+	 */
 	private record ConfirmForm(String title, String action, String passwordLabel, String intro) {
 	}
 
@@ -79,6 +82,10 @@ public class AuthController {
 			"To confirm your sign-up, re-enter the email address and the password you chose.");
 	private static final ConfirmForm PWRESET_FORM = new ConfirmForm(PASSWORD_RESET_TITLE, "/auth/pwreset/confirm", "New password",
 			"To reset your password, enter your email address and choose a new password.");
+	private static final ConfirmForm LEGACY_SIGNUP_FORM = new ConfirmForm(SIGNUP_TITLE, SIGNUP_FORM.action(), null,
+			"Confirm to complete your sign-up.");
+	private static final ConfirmForm LEGACY_PWRESET_FORM = new ConfirmForm(PASSWORD_RESET_TITLE, PWRESET_FORM.action(),
+			null, "Confirm to reset your password.");
 
 	/**
 	 * Exposed to every view this controller renders. A bean reference cannot be used from the
@@ -288,7 +295,7 @@ public class AuthController {
 		return "auth";
 	}
 
-	@Operation(summary = "Legacy mode: confirms the password change. New mode: renders the confirmation form for a valid token.")
+	@Operation(summary = "Renders the confirmation form for a valid token. In legacy mode the form asks for no credentials.")
 	@GetMapping(path = "/auth/pwreset")
 	public String confirmPasswordReset(
 			Model model,
@@ -299,19 +306,13 @@ public class AuthController {
 			return "pwreset_form";
 		}
 
-		if (authService.isLegacyConfirmationMode()) {
-			String message = authService.confirmPasswordLegacy(confirm, PASSWORD_RESET_TITLE);
-			model.addAttribute("title", PASSWORD_RESET_TITLE);
-			model.addAttribute("message", message);
-			return "auth";
-		}
-
 		authService.assertPasswordResetTokenValid(confirm, PASSWORD_RESET_TITLE);
-		addConfirmFormAttributes(model, response, PWRESET_FORM, confirm, null);
+		addConfirmFormAttributes(model, response, passwordResetForm(), confirm, null);
 		return "confirm_form";
 	}
 
-	@Operation(summary = "Confirms a password change after the user re-enters the email and chosen password.")
+	@Operation(summary = "Confirms a password change after the user enters the email and a new password. " +
+			"In legacy mode only the token is read and the password chosen with the request is set.")
 	@MaxRequestBodySize(MAX_REQUEST_SIZE)
 	@PostMapping(path = "/auth/pwreset/confirm", consumes = {MediaType.APPLICATION_JSON_VALUE})
 	public String confirmPasswordResetSubmit(
@@ -323,7 +324,9 @@ public class AuthController {
 		return submitPasswordResetConfirmation(request, response, model, body.confirm(), body.email(), body.password());
 	}
 
-	@Operation(summary = "Confirms a password change after the user re-enters the email and chosen password. Request is an html form.")
+	@Operation(summary = "Confirms a password change after the user enters the email and a new password. " +
+			"In legacy mode only the token is read and the password chosen with the request is set. " +
+			"Request is an html form.")
 	@PostMapping(path = "/auth/pwreset/confirm", consumes = {MediaType.APPLICATION_FORM_URLENCODED_VALUE})
 	public String confirmPasswordResetSubmitViaForm(
 			HttpServletRequest request,
@@ -382,7 +385,7 @@ public class AuthController {
 		return "auth";
 	}
 
-	@Operation(summary = "Legacy mode: confirms new user creation. New mode: renders the confirmation form for a valid token.")
+	@Operation(summary = "Renders the confirmation form for a valid token. In legacy mode the form asks for no credentials.")
 	@GetMapping(path = "/auth/signup")
 	public String confirmSignup(
 			Model model,
@@ -393,20 +396,13 @@ public class AuthController {
 			return "signup_form";
 		}
 
-		if (authService.isLegacyConfirmationMode()) {
-			String message = authService.confirmSignupLegacy(confirm, SIGNUP_TITLE);
-			model.addAttribute("title", SIGNUP_TITLE);
-			model.addAttribute("message", message);
-			response.setStatus(HttpStatus.CREATED.value());
-			return "auth";
-		}
-
 		authService.assertSignupTokenValid(confirm, SIGNUP_TITLE);
-		addConfirmFormAttributes(model, response, SIGNUP_FORM, confirm, null);
+		addConfirmFormAttributes(model, response, signupForm(), confirm, null);
 		return "confirm_form";
 	}
 
-	@Operation(summary = "Confirms new user creation after the user re-enters the email and chosen password.")
+	@Operation(summary = "Confirms new user creation after the user re-enters the email and chosen password. " +
+			"In legacy mode only the token is read.")
 	@MaxRequestBodySize(MAX_REQUEST_SIZE)
 	@PostMapping(path = "/auth/signup/confirm", consumes = {MediaType.APPLICATION_JSON_VALUE})
 	public String confirmSignupSubmit(
@@ -418,7 +414,8 @@ public class AuthController {
 		return submitSignupConfirmation(request, response, model, body.confirm(), body.email(), body.password());
 	}
 
-	@Operation(summary = "Confirms new user creation after the user re-enters the email and chosen password. Request is an html form.")
+	@Operation(summary = "Confirms new user creation after the user re-enters the email and chosen password. " +
+			"In legacy mode only the token is read. Request is an html form.")
 	@PostMapping(path = "/auth/signup/confirm", consumes = {MediaType.APPLICATION_FORM_URLENCODED_VALUE})
 	public String confirmSignupSubmitViaForm(
 			HttpServletRequest request,
@@ -434,13 +431,21 @@ public class AuthController {
 	private String submitSignupConfirmation(HttpServletRequest request, HttpServletResponse response, Model model,
 											String confirm, String email, String password) {
 		ConfirmationResult result = authService.confirmSignup(request, confirm, email, password, SIGNUP_TITLE);
-		return renderConfirmation(model, response, result, SIGNUP_FORM, confirm, HttpStatus.CREATED.value());
+		return renderConfirmation(model, response, result, signupForm(), confirm, HttpStatus.CREATED.value());
 	}
 
 	private String submitPasswordResetConfirmation(HttpServletRequest request, HttpServletResponse response, Model model,
 												   String confirm, String email, String password) {
 		ConfirmationResult result = authService.confirmPassword(request, confirm, email, password, PASSWORD_RESET_TITLE);
-		return renderConfirmation(model, response, result, PWRESET_FORM, confirm, HttpStatus.OK.value());
+		return renderConfirmation(model, response, result, passwordResetForm(), confirm, HttpStatus.OK.value());
+	}
+
+	private ConfirmForm signupForm() {
+		return authService.isLegacyConfirmationMode() ? LEGACY_SIGNUP_FORM : SIGNUP_FORM;
+	}
+
+	private ConfirmForm passwordResetForm() {
+		return authService.isLegacyConfirmationMode() ? LEGACY_PWRESET_FORM : PWRESET_FORM;
 	}
 
 	private String renderConfirmation(Model model, HttpServletResponse response, ConfirmationResult result,

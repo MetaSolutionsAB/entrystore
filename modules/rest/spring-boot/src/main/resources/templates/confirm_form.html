@@ -11,8 +11,10 @@
     <p th:text="${intro}">Please confirm this request.</p>
     <p th:if="${error}" th:text="${error}" class="error">error</p>
     <form th:action="@{${action}}" method="post">
-        E-Mail address<br/><input type="text" name="email"><br/>
-        <span th:text="${passwordLabel}">Password</span><br/><input type="password" name="password"><br/>
+        <th:block th:if="${passwordLabel}">
+            E-Mail address<br/><input type="text" name="email"><br/>
+            <span th:text="${passwordLabel}">Password</span><br/><input type="password" name="password"><br/>
+        </th:block>
         <input type="hidden" name="confirm" th:value="${token}"/>
         <br/>
         <input type="submit" value="Confirm"/>

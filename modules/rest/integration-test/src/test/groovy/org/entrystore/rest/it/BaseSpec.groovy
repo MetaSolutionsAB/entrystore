@@ -382,6 +382,24 @@ abstract class BaseSpec extends Specification {
 	 * @param mail the GreenMail instance holding the message
 	 * @param index index into the received-messages array (defaults to the first message)
 	 */
+	/** Submits the confirmation page of a password-reset link, as its Confirm button does in legacy mode. */
+	protected static HttpURLConnection confirmPasswordReset(String token, String asUser = 'admin',
+															Map<String, String> extraHeaders = [:]) {
+		return submitConfirmation('/auth/pwreset/confirm', token, asUser, extraHeaders)
+	}
+
+	/** Submits the confirmation page of a sign-up link, as its Confirm button does in legacy mode. */
+	protected static HttpURLConnection confirmSignup(String token, String asUser = 'admin',
+													 Map<String, String> extraHeaders = [:]) {
+		return submitConfirmation('/auth/signup/confirm', token, asUser, extraHeaders)
+	}
+
+	private static HttpURLConnection submitConfirmation(String path, String token, String asUser,
+														Map<String, String> extraHeaders) {
+		def form = 'confirm=' + URLEncoder.encode(token, 'UTF-8')
+		return EntryStoreClient.postRequest(path, form, asUser, 'application/x-www-form-urlencoded', extraHeaders)
+	}
+
 	protected static String extractConfirmationToken(GreenMail mail, int index = 0) {
 		assert mail.waitForIncomingEmail(5000, index + 1): 'no confirmation mail #' + (index + 1) + ' arrived'
 		def content = mail.getReceivedMessages()[index].getContent().toString()

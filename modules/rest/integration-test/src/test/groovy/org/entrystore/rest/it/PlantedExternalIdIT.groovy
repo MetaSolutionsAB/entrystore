@@ -89,7 +89,7 @@ class PlantedExternalIdIT extends BaseSpec {
 		onlyMailWentTo(control['username'].toString())
 	}
 
-	def "GET /auth/pwreset should not reset another user's password through an address planted after the link was mailed"() {
+	def "POST /auth/pwreset/confirm should not reset another user's password through an address planted after the link was mailed"() {
 		given: 'a reset link for an account whose name is the address, which is then deleted'
 		def plantedAddress = 'plantedextidconfirm@test.com'
 		def account = UserUtil.createUser(plantedAddress)
@@ -104,7 +104,7 @@ class PlantedExternalIdIT extends BaseSpec {
 		assert plantExternalId(entryId, victim['resourceUri'].toString(), plantedAddress, 'admin') == HTTP_NO_CONTENT
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
+		def confirmConn = confirmPasswordReset(token)
 
 		then: 'no account is found, so no password is set and no password-change mail goes out'
 		confirmConn.getResponseCode() == HTTP_NOT_FOUND
@@ -112,7 +112,7 @@ class PlantedExternalIdIT extends BaseSpec {
 		!greenMail.waitForIncomingEmail(1000, 2)
 	}
 
-	def "GET /auth/signup?confirm= should create the account for an address planted as another user's external ID"() {
+	def "POST /auth/signup/confirm should create the account for an address planted as another user's external ID"() {
 		given:
 		def victim = UserUtil.createUser('plantedextidsignupvictim@test.com')
 		def plantedAddress = 'plantedextidsignup@test.com'
@@ -122,7 +122,7 @@ class PlantedExternalIdIT extends BaseSpec {
 		def token = extractConfirmationToken(greenMail)
 
 		when:
-		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
+		def confirmConn = confirmSignup(token)
 
 		then:
 		confirmConn.getResponseCode() == HTTP_CREATED

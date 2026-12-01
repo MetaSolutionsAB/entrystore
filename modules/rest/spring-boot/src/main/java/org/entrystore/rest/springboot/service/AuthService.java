@@ -299,10 +299,10 @@ public class AuthService {
 	}
 
 	/**
-	 * Legacy password-reset confirmation: clicking the emailed link immediately applies the password
-	 * the requester chose at request time. Used when {@code entrystore.auth.confirmation.legacy=true}.
+	 * Legacy password-reset confirmation: applies the password the requester chose at request time. Used when
+	 * {@code entrystore.auth.confirmation.legacy=true}.
 	 */
-	public String confirmPasswordLegacy(String token, String title) {
+	String confirmPasswordLegacy(String token, String title) {
 		SignupInfo ci = signupTokenCache.consumeToken(token);
 		if (ci == null) {
 			throw new BadRequestHtmlException(INVALID_TOKEN_MESSAGE, title);
@@ -320,9 +320,14 @@ public class AuthService {
 	 * the password that ends up on the account. It is checked against the configured password rules
 	 * before the token is touched, so a rejected password neither consumes the token nor counts as a
 	 * failed email attempt.
+	 *
+	 * <p>In legacy mode only the token is read: see {@link #confirmPasswordLegacy}.
 	 */
 	public ConfirmationResult confirmPassword(HttpServletRequest request, String token, String email, String newPassword, String title) {
 		passwordResetRateLimiter.acquirePermit(request.getRemoteAddr());
+		if (isLegacyConfirmationMode()) {
+			return ConfirmationResult.success(confirmPasswordLegacy(token, title));
+		}
 		String validatedPassword = validatePasswordRules(newPassword, title);
 		ConfirmAttemptResult attempt = signupTokenCache.confirmAttempt(token,
 				ci -> emailMatches(ci, email), maxConfirmationAttempts());
@@ -390,7 +395,7 @@ public class AuthService {
 
 		validateAndSetEmail(requestBody.email(), ci, title);
 
-		// Legacy mode collects the new password now and applies it on link click. New mode collects the
+		// Legacy mode collects the new password now and applies it on confirmation. New mode collects the
 		// new password on the confirmation form instead, so the requester never picks the password that
 		// ends up on the account (ENTRYSTORE-529); only the email is needed to start the flow.
 		String password = isLegacyConfirmationMode() ? validatePasswordRules(requestBody.password(), title) : null;
@@ -506,10 +511,10 @@ public class AuthService {
 	}
 
 	/**
-	 * Legacy sign-up confirmation: clicking the emailed link immediately creates the account using the
-	 * credentials chosen at sign-up time. Used when {@code entrystore.auth.confirmation.legacy=true}.
+	 * Legacy sign-up confirmation: creates the account using the credentials chosen at sign-up time. Used when
+	 * {@code entrystore.auth.confirmation.legacy=true}.
 	 */
-	public String confirmSignupLegacy(String token, String title) {
+	String confirmSignupLegacy(String token, String title) {
 		SignupInfo signupInfo = signupTokenCache.consumeToken(token);
 		if (signupInfo == null) {
 			throw new BadRequestHtmlException(INVALID_SIGNUP_TOKEN_MESSAGE, title, appBaseUrl());
@@ -523,9 +528,14 @@ public class AuthService {
 	 * the emailed link is the one who initiated the sign-up — a mistyped recipient or email scanner that
 	 * clicks the link does not know the chosen password and cannot activate the account. The token is
 	 * invalidated after the configured number of failed attempts.
+	 *
+	 * <p>In legacy mode only the token is read: see {@link #confirmSignupLegacy}.
 	 */
 	public ConfirmationResult confirmSignup(HttpServletRequest request, String token, String email, String password, String title) {
 		signupRateLimiter.acquirePermit(request.getRemoteAddr());
+		if (isLegacyConfirmationMode()) {
+			return ConfirmationResult.success(confirmSignupLegacy(token, title));
+		}
 		ConfirmAttemptResult attempt = signupTokenCache.confirmAttempt(token,
 				ci -> credentialsMatch(ci, email, password), maxConfirmationAttempts());
 		return switch (attempt.status()) {
@@ -603,9 +613,9 @@ public class AuthService {
 	}
 
 	/**
-	 * Whether the legacy confirmation behaviour is active (clicking the emailed link completes the
-	 * action immediately). Defaults to {@code true} so existing deployments keep working until an
-	 * operator opts into the credential-confirmation flow (ENTRYSTORE-529).
+	 * Whether the legacy confirmation behaviour is active (the page behind the emailed link completes the
+	 * action without asking for credentials). Defaults to {@code true} so existing deployments keep working
+	 * until an operator opts into the credential-confirmation flow (ENTRYSTORE-529).
 	 */
 	public boolean isLegacyConfirmationMode() {
 		return confirmationLegacy;

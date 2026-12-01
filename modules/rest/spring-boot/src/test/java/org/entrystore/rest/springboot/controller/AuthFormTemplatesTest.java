@@ -54,6 +54,39 @@ class AuthFormTemplatesTest {
 		return engine.process(template, context);
 	}
 
+	private static String renderConfirmForm(String passwordLabel) {
+		Context context = new Context();
+		context.setVariable("stylesheetPath", "/css/entrystore.css");
+		context.setVariable("title", "Password reset");
+		// Absolute: a context-relative link needs a web context to render
+		context.setVariable("action", "https://example.org/store/auth/pwreset/confirm");
+		context.setVariable("passwordLabel", passwordLabel);
+		context.setVariable("intro", "Confirm to reset your password.");
+		context.setVariable("token", "abcDEF123");
+		return engine.process("confirm_form", context);
+	}
+
+	@Test
+	void confirmForm_withAPasswordLabel_asksForEmailAndPassword() {
+		String html = renderConfirmForm("New password");
+
+		assertTrue(html.contains("name=\"email\""), html);
+		assertTrue(html.contains("name=\"password\""), html);
+		assertTrue(html.contains("New password"), html);
+		assertTrue(html.contains("name=\"confirm\" value=\"abcDEF123\""), html);
+	}
+
+	@Test
+	void confirmForm_withoutAPasswordLabel_carriesOnlyTheTokenAndTheSubmitButton() {
+		String html = renderConfirmForm(null);
+
+		assertFalse(html.contains("name=\"email\""), html);
+		assertFalse(html.contains("name=\"password\""), html);
+		assertTrue(html.contains("name=\"confirm\" value=\"abcDEF123\""), html);
+		assertTrue(html.contains("<input type=\"submit\" value=\"Confirm\""), html);
+		assertTrue(html.contains("method=\"post\""), html);
+	}
+
 	@Test
 	void signupForm_withRecaptchaEnabled_rendersTheWidgetWithTheConfiguredSiteKey() {
 		String html = render("signup_form", SITE_KEY);

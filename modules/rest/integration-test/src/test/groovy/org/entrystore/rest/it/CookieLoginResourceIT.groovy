@@ -347,7 +347,7 @@ class CookieLoginResourceIT extends BaseSpec {
 		// response timing; wait for the email to arrive before extracting the confirmation token.
 		assert greenMail.waitForIncomingEmail(5000, 2)
 		def token = extractConfirmationToken(greenMail, 1)
-		assert EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token).getResponseCode() == HTTP_OK
+		assert confirmPasswordReset(token).getResponseCode() == HTTP_OK
 
 		when:
 		def info = EntryStoreClient.getRequest('/auth/user', null, null, [Cookie: cookie])

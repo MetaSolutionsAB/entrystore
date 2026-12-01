@@ -156,7 +156,7 @@ class UserResourceIT extends BaseSpec {
 		])
 		assert EntryStoreClient.postRequest('/auth/signup', requestBody).getResponseCode() == HTTP_OK
 		def token = extractConfirmationToken(greenMail)
-		assert EntryStoreClient.getRequest('/auth/signup?confirm=' + token).getResponseCode() == HTTP_CREATED
+		assert confirmSignup(token).getResponseCode() == HTTP_CREATED
 
 		when:
 		def info = EntryStoreClient.getRequest('/auth/user', username)
