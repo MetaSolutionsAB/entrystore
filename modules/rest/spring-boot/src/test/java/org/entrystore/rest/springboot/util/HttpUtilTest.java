@@ -457,6 +457,7 @@ class HttpUtilTest {
 			image/avif                | true
 			image/bmp                 | true
 			image/x-icon              | true
+			image/vnd.microsoft.icon  | true
 			audio/mpeg                | true
 			video/mp4                 | true
 			application/pdf           | true

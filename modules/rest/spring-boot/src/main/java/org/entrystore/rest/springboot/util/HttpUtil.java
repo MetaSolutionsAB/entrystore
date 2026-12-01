@@ -55,8 +55,8 @@ public class HttpUtil {
 
 	private static final Set<MediaType> INLINE_MEDIA_TYPES = Set.of(MediaType.IMAGE_PNG, MediaType.IMAGE_JPEG,
 			MediaType.IMAGE_GIF, MediaType.valueOf("image/webp"), MediaType.valueOf("image/avif"),
-			MediaType.valueOf("image/bmp"), MediaType.valueOf("image/x-icon"), MediaType.APPLICATION_PDF,
-			MediaType.TEXT_PLAIN);
+			MediaType.valueOf("image/bmp"), MediaType.valueOf("image/x-icon"),
+			MediaType.valueOf("image/vnd.microsoft.icon"), MediaType.APPLICATION_PDF, MediaType.TEXT_PLAIN);
 
 	/**
 	 * Determines the media type based on the provided format parameter or content type header.
