@@ -28,6 +28,7 @@ import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,6 +54,15 @@ class SpringMetadataResourceTest {
 		var resource = SpringMetadataResource.forLocation("http://127.0.0.1:" + closedPort() + "/metadata");
 
 		assertTrue(resource.exists());
+	}
+
+	// OpenSAML's resolver downloads only when lastModified() is after the Instant.now() its last refresh started at.
+	@Test
+	void remoteResource_isModifiedAfterTheStartOfAnEarlierRefresh() throws Exception {
+		var resource = SpringMetadataResource.forLocation("http://127.0.0.1:" + closedPort() + "/metadata");
+		Instant lastRefreshStart = Instant.now();
+
+		assertTrue(Instant.ofEpochMilli(resource.lastModified()).isAfter(lastRefreshStart));
 	}
 
 	@Test
