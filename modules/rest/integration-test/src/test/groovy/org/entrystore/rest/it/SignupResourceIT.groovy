@@ -33,6 +33,7 @@ import static java.net.HttpURLConnection.HTTP_CREATED
 import static java.net.HttpURLConnection.HTTP_ENTITY_TOO_LARGE
 import static java.net.HttpURLConnection.HTTP_NO_CONTENT
 import static java.net.HttpURLConnection.HTTP_OK
+import static java.net.HttpURLConnection.HTTP_SEE_OTHER
 import static java.net.HttpURLConnection.HTTP_UNAVAILABLE
 import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 
@@ -722,6 +723,7 @@ class SignupResourceIT extends BaseSpec {
 		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
 
 		then:
+		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlSuccess
 	}
 
@@ -754,6 +756,7 @@ class SignupResourceIT extends BaseSpec {
 		def confirmConn = EntryStoreClient.getRequest('/auth/signup?confirm=' + token)
 
 		then:
+		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlfailure
 	}
 

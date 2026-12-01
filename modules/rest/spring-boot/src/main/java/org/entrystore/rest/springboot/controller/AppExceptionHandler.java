@@ -38,7 +38,6 @@ import org.entrystore.rest.springboot.model.exception.HtmlResponseException;
 import org.entrystore.rest.springboot.model.exception.MethodNotAllowedException;
 import org.entrystore.rest.springboot.model.exception.NotImplementedException;
 import org.entrystore.rest.springboot.model.exception.RedirectSeeOtherException;
-import org.entrystore.rest.springboot.model.exception.RedirectTemporaryException;
 import org.entrystore.rest.springboot.model.exception.TextareaHtmlResponseException;
 import org.entrystore.rest.springboot.util.HttpUtil;
 import org.entrystore.rest.springboot.util.ValidationErrorMessages;
@@ -86,15 +85,6 @@ public class AppExceptionHandler {
 	static final String NOT_AUTHORIZED = "Not authorized";
 
 	private final WebResourceUrls webResourceUrls;
-
-	@ExceptionHandler(RedirectTemporaryException.class)
-	public ResponseEntity<Void> handleUrlRedirectException(RedirectTemporaryException ex) {
-
-		return ResponseEntity
-				.status(HttpStatus.TEMPORARY_REDIRECT.value())
-				.location(ex.getLocation())
-				.build();
-	}
 
 	@ExceptionHandler(RedirectSeeOtherException.class)
 	public ResponseEntity<Void> handleRedirectSeeOtherException(RedirectSeeOtherException ex) {

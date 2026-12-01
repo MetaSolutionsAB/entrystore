@@ -32,6 +32,7 @@ import static java.net.HttpURLConnection.HTTP_ENTITY_TOO_LARGE
 import static java.net.HttpURLConnection.HTTP_NOT_FOUND
 import static java.net.HttpURLConnection.HTTP_NO_CONTENT
 import static java.net.HttpURLConnection.HTTP_OK
+import static java.net.HttpURLConnection.HTTP_SEE_OTHER
 import static java.net.HttpURLConnection.HTTP_UNAVAILABLE
 
 class PasswordResetResourceIT extends BaseSpec {
@@ -614,6 +615,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
 
 		then:
+		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlSuccess
 	}
 
@@ -663,6 +665,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		def confirmConn = EntryStoreClient.getRequest('/auth/pwreset?confirm=' + token)
 
 		then:
+		confirmConn.getResponseCode() == HTTP_SEE_OTHER
 		confirmConn.getHeaderField('Location') == urlfailure
 	}
 

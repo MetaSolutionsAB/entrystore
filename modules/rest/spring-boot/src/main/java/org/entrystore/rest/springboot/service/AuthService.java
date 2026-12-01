@@ -51,7 +51,7 @@ import org.entrystore.rest.springboot.model.exception.DataConflictHtmlException;
 import org.entrystore.rest.springboot.model.exception.ExpectationFailedHtmlException;
 import org.entrystore.rest.springboot.model.exception.InternalServerErrorException;
 import org.entrystore.rest.springboot.model.exception.PwResetEntityNotFoundHtmlException;
-import org.entrystore.rest.springboot.model.exception.RedirectTemporaryException;
+import org.entrystore.rest.springboot.model.exception.RedirectSeeOtherException;
 import org.entrystore.rest.springboot.model.validation.AuthValidationMessages;
 import org.entrystore.rest.springboot.security.ESUserSessionDetails;
 import org.entrystore.rest.springboot.service.auth.ConfirmationLinkBuilder;
@@ -827,7 +827,7 @@ public class AuthService {
 
 	/**
 	 * Terminates a failure branch. When {@code urlFailure} is provided, delegates to
-	 * {@link #handleUrlRedirect(String)}, which always throws — a {@link RedirectTemporaryException}
+	 * {@link #handleUrlRedirect(String)}, which always throws — a {@link RedirectSeeOtherException}
 	 * for permitted URLs, or an {@link InternalServerErrorException} for non-permitted ones (no
 	 * redirect happens then). Otherwise throws {@code fallback}. Never returns normally — the
 	 * {@link RuntimeException} return type only lets call sites write
@@ -841,7 +841,7 @@ public class AuthService {
 	}
 
 	/**
-	 * Always throws: {@link RedirectTemporaryException} for a permitted URL, otherwise
+	 * Always throws: {@link RedirectSeeOtherException} for a permitted URL, otherwise
 	 * {@link InternalServerErrorException}. The {@link RuntimeException} return type lets call
 	 * sites write {@code throw handleUrlRedirect(...)} so the compiler sees the branch end.
 	 */
@@ -850,7 +850,7 @@ public class AuthService {
 			throw new InternalServerErrorException("Redirect to non-permitted URL blocked: " + url);
 		}
 		try {
-			throw new RedirectTemporaryException(new URI(url));
+			throw new RedirectSeeOtherException(new URI(url));
 		} catch (URISyntaxException ex) {
 			throw new InternalServerErrorException("Invalid redirect URL", ex);
 		}
