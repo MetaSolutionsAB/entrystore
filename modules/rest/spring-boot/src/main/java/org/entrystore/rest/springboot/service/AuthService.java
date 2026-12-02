@@ -148,7 +148,7 @@ public class AuthService {
 	private final PasswordResetRateLimiter passwordResetRateLimiter;
 	private final ConfirmationLinkBuilder confirmationLinkBuilder;
 
-	@Value("${entrystore.auth.confirmation.legacy:true}")
+	@Value("${entrystore.auth.confirmation.legacy:false}")
 	private boolean confirmationLegacy;
 
 	// Bound as a String (not int) so a non-numeric value falls back to the default at read time in
@@ -614,8 +614,7 @@ public class AuthService {
 
 	/**
 	 * Whether the legacy confirmation behaviour is active (the page behind the emailed link completes the
-	 * action without asking for credentials). Defaults to {@code true} so existing deployments keep working
-	 * until an operator opts into the credential-confirmation flow (ENTRYSTORE-529).
+	 * action without asking for credentials). Off unless {@code entrystore.auth.confirmation.legacy} is on.
 	 */
 	public boolean isLegacyConfirmationMode() {
 		return confirmationLegacy;

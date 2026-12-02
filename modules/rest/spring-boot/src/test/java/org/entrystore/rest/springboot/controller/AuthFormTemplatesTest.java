@@ -54,6 +54,30 @@ class AuthFormTemplatesTest {
 		return engine.process(template, context);
 	}
 
+	private static String renderPwresetForm(boolean legacyConfirmation) {
+		Context context = new Context();
+		context.setVariable("stylesheetPath", "/css/entrystore.css");
+		context.setVariable("legacyConfirmation", legacyConfirmation);
+		return engine.process("pwreset_form", context);
+	}
+
+	@Test
+	void pwresetForm_inLegacyConfirmationMode_asksForTheNewPassword() {
+		String html = renderPwresetForm(true);
+
+		assertTrue(html.contains("name=\"email\""), html);
+		assertTrue(html.contains("name=\"password\""), html);
+	}
+
+	@Test
+	void pwresetForm_withCredentialConfirmation_asksOnlyForTheEmailAddress() {
+		String html = renderPwresetForm(false);
+
+		assertTrue(html.contains("name=\"email\""), html);
+		assertFalse(html.contains("name=\"password\""), html);
+		assertFalse(html.contains("New password"), html);
+	}
+
 	private static String renderConfirmForm(String passwordLabel) {
 		Context context = new Context();
 		context.setVariable("stylesheetPath", "/css/entrystore.css");

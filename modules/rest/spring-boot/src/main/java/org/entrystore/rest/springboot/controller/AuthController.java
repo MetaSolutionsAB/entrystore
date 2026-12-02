@@ -303,6 +303,7 @@ public class AuthController {
 			@RequestParam(required = false) String confirm
 	) {
 		if (confirm == null || confirm.isEmpty()) {
+			model.addAttribute("legacyConfirmation", authService.isLegacyConfirmationMode());
 			return "pwreset_form";
 		}
 

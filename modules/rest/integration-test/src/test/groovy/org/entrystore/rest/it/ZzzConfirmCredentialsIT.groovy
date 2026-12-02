@@ -30,8 +30,7 @@ import static java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import static org.entrystore.rest.springboot.filter.CacheControlFilter.CACHE_CONTROL_CREDENTIALS
 
 // Exercises the new credential-confirmation flow (ENTRYSTORE-529). It boots its own app instance with
-// entrystore.auth.confirmation.legacy=false, because the shared BaseSpec app runs in the default
-// (legacy) mode. The Zzz prefix sorts this class after all shared-app ITs under Failsafe's runOrder.
+// entrystore.auth.confirmation.legacy=false, because the shared BaseSpec app runs in legacy mode. The Zzz prefix sorts this class after all shared-app ITs under Failsafe's runOrder.
 class ZzzConfirmCredentialsIT extends BaseSpec {
 
 	static def newPassword = 'newPass12345'

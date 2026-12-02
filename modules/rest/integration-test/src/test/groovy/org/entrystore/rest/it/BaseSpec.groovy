@@ -155,7 +155,10 @@ abstract class BaseSpec extends Specification {
 				// CSRF protection defaults to off (ENTRYSTORE-1096) but the shared app runs with it ON so
 				// CsrfIT and every token-forwarding mutation IT keep exercising the enabled contract.
 				// The default (off) is covered by ZzzCsrfDisabledIT.
-				'--entrystore.csrf.enabled=true'
+				'--entrystore.csrf.enabled=true',
+				// The shared app covers legacy confirmation; ZzzConfirmCredentialsIT and ZzzConfirmationDefaultIT
+				// cover the default.
+				'--entrystore.auth.confirmation.legacy=true'
 			] as String[]
 			appInstance = SpringApplication.run(EntryStoreApplicationSpringBoot.class, args)
 			// Verify the folder we guarded/armed before startup is the one the running app actually uses,

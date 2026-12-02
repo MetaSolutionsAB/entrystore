@@ -438,6 +438,7 @@ class PasswordResetResourceIT extends BaseSpec {
 		confirmConn.getContentType().contains('text/html')
 		def html = confirmConn.inputStream.text
 		html.contains('<input type=\"submit\" value=\"Reset password\" />')
+		html.contains('name="password"')
 		html.contains('data-sitekey="it-recaptcha-site-key"')
 	}
 

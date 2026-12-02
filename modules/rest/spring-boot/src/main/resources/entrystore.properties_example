@@ -286,13 +286,14 @@ entrystore.data.folder=/srv/entrystore/files/
 # entrystore.auth.password-change.email.template=/path/to/template.html
 
 ## Sign-up / password-reset confirmation behaviour.
-## Legacy (default): the emailed confirmation link opens a page with a Confirm button, which activates
-## the account or applies the password change.
-## New (legacy=false): after clicking the link the user must prove they initiated the request before
-## anything happens — sign-up requires re-entering the chosen email + password; password reset
+## Default (legacy=false): after clicking the emailed link the user must prove they initiated the request
+## before anything happens — sign-up requires re-entering the chosen email + password; password reset
 ## requires the email, then lets the user choose a new password on the confirmation form. The token
 ## is invalidated after entrystore.auth.confirmation.max-attempts failed attempts.
-# entrystore.auth.confirmation.legacy=true
+## Legacy (legacy=true): the emailed confirmation link opens a page with a Confirm button, which activates
+## the account or applies the password chosen with the request.
+## EntryScape must be configured with the same mode.
+# entrystore.auth.confirmation.legacy=false
 # entrystore.auth.confirmation.max-attempts=3
 ## Where the link in the confirmation email points, per flow, e.g. at the EntryScape views.
 ## __CONFIRMATION_TOKEN__ is replaced by the token. Unset: the backend's own pages
