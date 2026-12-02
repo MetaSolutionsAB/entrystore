@@ -42,15 +42,18 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -65,12 +68,29 @@ class SsrfValidatorTest {
 
 	private SsrfValidator validator;
 
+	private final Map<String, List<InetAddress>> dns = new HashMap<>();
+
 	@BeforeEach
 	void setUp() {
 		validator = new SsrfValidator(ProxyPropertiesFixture.defaults(), new MockEnvironment(), null);
 		validator.setProxyHostWhitelist(Set.of());
 		validator.setDeleteOriginWhitelist(Set.of());
 		validator.setRowstoreOrigin(null);
+		validator.setHostResolver(this::lookUpStubbedDns);
+		resolves("example.com", "93.184.216.34");
+		resolves("localhost", "127.0.0.1", "::1");
+	}
+
+	private void resolves(String host, String... literals) {
+		dns.put(host, Arrays.stream(literals).map(InetAddress::ofLiteral).toList());
+	}
+
+	private InetAddress[] lookUpStubbedDns(String host) throws UnknownHostException {
+		List<InetAddress> addresses = dns.get(host);
+		if (addresses == null) {
+			throw new UnknownHostException(host);
+		}
+		return addresses.toArray(InetAddress[]::new);
 	}
 
 	@Test
@@ -141,8 +161,60 @@ class SsrfValidatorTest {
 	@Test
 	void validateForProxy_publicHostname_returnsTarget() {
 		ValidatedTarget target = validator.validateForProxy("http://example.com");
-		assertNotNull(target.resolved());
+		assertEquals(InetAddress.ofLiteral("93.184.216.34"), target.resolved());
 		assertEquals("example.com", target.host());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = '|', textBlock = """
+			unique-local                  | fd00::1234
+			shared address space          | 100.100.100.200
+			private-use                   | 10.0.0.1
+			NAT64 of a link-local address | 64:ff9b::169.254.169.254
+			""")
+	void validateForProxy_hostResolvingToPrivateAddress_throwsForbidden(String description, String address) {
+		resolves("internal.example.com", address);
+		ForbiddenException thrown = assertThrows(ForbiddenException.class,
+				() -> validator.validateForProxy("http://internal.example.com/"));
+		assertTrue(thrown.getMessage().contains("disallowed address"));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = '|', textBlock = """
+			unique-local         | fd00::1234
+			shared address space | 100.64.0.1
+			private-use          | 10.0.0.1
+			loopback             | 127.0.0.1
+			""")
+	void validateForProxy_whitelistedHostResolvingToPrivateAddress_returnsTarget(String description, String address) {
+		validator.setProxyHostWhitelist(Set.of("internal.example.com"));
+		resolves("internal.example.com", address);
+		ValidatedTarget target = validator.validateForProxy("http://internal.example.com/");
+		assertEquals(InetAddress.ofLiteral(address), target.resolved());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = '|', textBlock = """
+			this network  | 0.0.0.1
+			benchmarking  | 198.18.0.1
+			documentation | 2001:db8::1
+			multicast     | ff02::1
+			""")
+	void validateForProxy_whitelistedHostResolvingToReservedAddress_throwsForbidden(String description,
+			String address) {
+		validator.setProxyHostWhitelist(Set.of("internal.example.com"));
+		resolves("internal.example.com", address);
+		ForbiddenException thrown = assertThrows(ForbiddenException.class,
+				() -> validator.validateForProxy("http://internal.example.com/"));
+		assertTrue(thrown.getMessage().contains("disallowed address"));
+	}
+
+	@Test
+	void validateForProxy_hostResolvingToPublicAndPrivateAddresses_throwsForbidden() {
+		resolves("mixed.example.com", "93.184.216.34", "fd00::1234");
+		ForbiddenException thrown = assertThrows(ForbiddenException.class,
+				() -> validator.validateForProxy("http://mixed.example.com/"));
+		assertTrue(thrown.getMessage().contains("disallowed address"));
 	}
 
 	@Test
@@ -186,8 +258,39 @@ class SsrfValidatorTest {
 	@Test
 	void validateForDelete_publicHostname_returnsTarget() {
 		ValidatedTarget target = validator.validateForDelete("http://example.com/x");
-		assertNotNull(target.resolved());
+		assertEquals(InetAddress.ofLiteral("93.184.216.34"), target.resolved());
 		assertEquals("example.com", target.host());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource(delimiter = '|', textBlock = """
+			unique-local                  | fd00::1234
+			shared address space          | 100.100.100.200
+			private-use                   | 10.0.0.1
+			NAT64 of a link-local address | 64:ff9b::169.254.169.254
+			""")
+	void validateForDelete_hostResolvingToPrivateAddress_throwsForbidden(String description, String address) {
+		resolves("internal.example.com", address);
+		ForbiddenException thrown = assertThrows(ForbiddenException.class,
+				() -> validator.validateForDelete("http://internal.example.com/x"));
+		assertTrue(thrown.getMessage().contains("disallowed address"));
+	}
+
+	@Test
+	void validateForDelete_trustedOriginResolvingToPrivateAddress_returnsTarget() {
+		validator.setDeleteOriginWhitelist(Set.of(new Origin("http", "rowstore.internal", 8282)));
+		resolves("rowstore.internal", "fd00::1234");
+		ValidatedTarget target = validator.validateForDelete("http://rowstore.internal:8282/datasets/foo");
+		assertEquals(InetAddress.ofLiteral("fd00::1234"), target.resolved());
+	}
+
+	@Test
+	void validateForDelete_trustedOriginResolvingToReservedAddress_throwsForbidden() {
+		validator.setDeleteOriginWhitelist(Set.of(new Origin("http", "rowstore.internal", 8282)));
+		resolves("rowstore.internal", "0.0.0.1");
+		ForbiddenException thrown = assertThrows(ForbiddenException.class,
+				() -> validator.validateForDelete("http://rowstore.internal:8282/datasets/foo"));
+		assertTrue(thrown.getMessage().contains("disallowed address"));
 	}
 
 	@Test

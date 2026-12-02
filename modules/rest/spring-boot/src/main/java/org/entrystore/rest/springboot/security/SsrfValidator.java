@@ -17,7 +17,9 @@
 package org.entrystore.rest.springboot.security;
 
 import jakarta.annotation.PostConstruct;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.entrystore.repository.config.Settings;
 import org.entrystore.rest.springboot.configuration.IndexedListSettings;
@@ -63,6 +65,9 @@ public class SsrfValidator {
 	private Set<Origin> deleteOriginWhitelist;
 	private Origin rowstoreOrigin;
 
+	@Setter(AccessLevel.PACKAGE)
+	private HostResolver hostResolver = InetAddress::getAllByName;
+
 	private static final Set<String> ALLOWED_SCHEMES = Set.of("http", "https");
 
 	private static final String ALLOW_RESTRICTED_HEADERS = "sun.net.http.allowRestrictedHeaders";
@@ -89,6 +94,14 @@ public class SsrfValidator {
 				throw new IllegalArgumentException("port must be > 0, got " + port);
 			}
 		}
+	}
+
+	/**
+	 * Resolves a host name to all its addresses. Replaceable so that tests do not depend on DNS.
+	 */
+	@FunctionalInterface
+	interface HostResolver {
+		InetAddress[] resolve(String host) throws UnknownHostException;
 	}
 
 	/**
@@ -248,8 +261,9 @@ public class SsrfValidator {
 	/**
 	 * Proxy GET path resolve step. Runs DNS resolution and applies the host blacklist; a
 	 * whitelisted host (per {@link Settings#PROXY_WHITELIST_LOCAL}) suppresses BOTH the
-	 * hostname regex blacklist AND the resolved-address loopback/site-local/link-local checks.
-	 * Heavyweight — call after authorization.
+	 * hostname regex blacklist AND the rejection of {@link AddressScope#PRIVATE} resolved addresses.
+	 * {@link AddressScope#RESERVED} addresses are rejected for every host. Heavyweight — call
+	 * after authorization.
 	 */
 	public ValidatedTarget resolveForProxy(URI uri) {
 		String host = uri.getHost().toLowerCase(Locale.ROOT);
@@ -260,8 +274,9 @@ public class SsrfValidator {
 	 * Resource DELETE path resolve step. Runs DNS resolution and applies the host blacklist;
 	 * a request whose origin matches {@link Settings#PROXY_REMOTE_RESOURCE_DELETE_WHITELIST}
 	 * or the implicit {@link Settings#ROWSTORE_URL} origin suppresses BOTH the hostname
-	 * blacklist AND the resolved-address loopback/site-local/link-local checks. Heavyweight —
-	 * call after authorization.
+	 * blacklist AND the rejection of {@link AddressScope#PRIVATE} resolved addresses.
+	 * {@link AddressScope#RESERVED} addresses are rejected for every origin. Heavyweight — call
+	 * after authorization.
 	 */
 	public ValidatedTarget resolveForDelete(URI uri) {
 		Origin origin = toOrigin(uri);
@@ -306,7 +321,7 @@ public class SsrfValidator {
 
 		InetAddress[] allAddresses;
 		try {
-			allAddresses = InetAddress.getAllByName(host);
+			allAddresses = hostResolver.resolve(host);
 		} catch (UnknownHostException e) {
 			log.warn("Failed to resolve host: {}", host);
 			throw new ForbiddenException("Access denied: host cannot be resolved");
@@ -321,16 +336,12 @@ public class SsrfValidator {
 		return allAddresses[0];
 	}
 
-	private boolean isDisallowedAddress(InetAddress address, boolean whitelistedLocal) {
-		if (address.isAnyLocalAddress() || address.isMulticastAddress()) {
-			return true;
-		}
-		if (!whitelistedLocal) {
-			return address.isSiteLocalAddress() ||
-					address.isLoopbackAddress() ||
-					address.isLinkLocalAddress();
-		}
-		return false;
+	private static boolean isDisallowedAddress(InetAddress address, boolean whitelistedLocal) {
+		return switch (AddressScope.of(address)) {
+			case PUBLIC -> false;
+			case PRIVATE -> !whitelistedLocal;
+			case RESERVED -> true;
+		};
 	}
 
 	/**
