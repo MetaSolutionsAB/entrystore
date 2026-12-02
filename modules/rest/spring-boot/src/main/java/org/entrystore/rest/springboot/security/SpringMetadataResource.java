@@ -43,9 +43,10 @@ import java.time.Duration;
  *       stalls startup nor holds the resolver's lock, which logins wait on, indefinitely;</li>
  *   <li>{@link #exists()} is {@code true}: the resolver's constructor checks it, and an IdP that is down at
  *       startup must not fail the application — the fetch reports unreachability instead;</li>
- *   <li>{@link #lastModified()} is the current time: the resolver downloads only when it is later than the last
- *       refresh attempt, and Spring reports 0 when the IdP sends no {@code Last-Modified} header, so the metadata
- *       would never be (re)loaded after a failed first fetch, nor refreshed from such an IdP.</li>
+ *   <li>{@link #lastModified()} is one millisecond past the current time: the resolver downloads only when it is
+ *       later than the start of the last refresh attempt, which it records with sub-millisecond precision. Spring
+ *       reports 0 when the IdP sends no {@code Last-Modified} header, so the metadata would never be (re)loaded
+ *       after a failed first fetch, nor refreshed from such an IdP.</li>
  * </ul>
  */
 class SpringMetadataResource implements Resource {
@@ -121,7 +122,7 @@ class SpringMetadataResource implements Resource {
 
 	@Override
 	public long lastModified() throws IOException {
-		return isRemote() ? System.currentTimeMillis() : this.resource.lastModified();
+		return isRemote() ? System.currentTimeMillis() + 1 : this.resource.lastModified();
 	}
 
 	@Override
