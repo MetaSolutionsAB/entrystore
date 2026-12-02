@@ -128,6 +128,13 @@ public class HttpUtil {
 	}
 
 	/**
+	 * The strong ETag of an entry's modification date, as entry, metadata and file responses carry it.
+	 */
+	public static String createDateETag(Date date) {
+		return createStrongETag(Long.toString(date.getTime()));
+	}
+
+	/**
 	 * Sets Last-Modified and ETag headers on the provided {@link HttpHeaders} instance.
 	 * If the modification date is null, a debug message is logged and the headers are not updated.
 	 *
@@ -135,7 +142,7 @@ public class HttpUtil {
 	 * property rather than a server fault, and the unauthenticated read callers (the relation, lookup
 	 * and metadata GETs) sit on endpoints anyone can request in a loop — at warn, one such entry lets
 	 * an anonymous client drive unbounded log volume. The write callers (the context and group POSTs,
-	 * the entry and metadata PUTs) share this helper and are knowingly silenced along with them, even
+	 * the entry, metadata and resource PUTs) share this helper and are knowingly silenced along with them, even
 	 * though for those a null date after a successful write is a server-side invariant violation
 	 * rather than a data property.
 	 *
@@ -148,7 +155,7 @@ public class HttpUtil {
 			log.debug("Last-Modified and ETag omitted because the modification date is null");
 		} else {
 			headers.setLastModified(modifiedDate.getTime());
-			headers.setETag(createStrongETag(Long.toString(modifiedDate.getTime())));
+			headers.setETag(createDateETag(modifiedDate));
 		}
 	}
 
@@ -231,7 +238,7 @@ public class HttpUtil {
 		}
 		String value = ifRange.trim();
 		if (value.startsWith("\"") || value.startsWith("W/")) {
-			return value.equals(createStrongETag(Long.toString(modifiedDate.getTime())));
+			return value.equals(createDateETag(modifiedDate));
 		}
 		try {
 			long date = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();

@@ -43,9 +43,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-class IfUnmodifiedSinceInterceptorTest {
+class WritePreconditionInterceptorTest {
 
 	private static final String HEADER_DATE = "Mon, 05 Oct 2026 12:00:00 GMT";
+
+	/** 2026-10-05T12:00:00.200Z */
+	private static final String NOON_200_MS = "1791201600200";
+
+	/** 2026-10-05T13:00:00.000Z */
+	private static final String ONE_PM_MS = "1791205200000";
 
 	private final ContextService contextService = mock(ContextService.class);
 
@@ -53,8 +59,8 @@ class IfUnmodifiedSinceInterceptorTest {
 
 	private final Entry entry = mock(Entry.class);
 
-	private final IfUnmodifiedSinceInterceptor interceptor =
-			new IfUnmodifiedSinceInterceptor(contextService, principalManager);
+	private final WritePreconditionInterceptor interceptor =
+			new WritePreconditionInterceptor(contextService, principalManager);
 
 	@ParameterizedTest(name = "entry modified at {0} -> 412: {1}")
 	@CsvSource({
@@ -101,12 +107,118 @@ class IfUnmodifiedSinceInterceptorTest {
 		}
 	}
 
+	@ParameterizedTest(name = "If-Match [{0}] -> passes: {1}")
+	@CsvSource(delimiter = '|', textBlock = """
+			"1791201600200"                    | true
+			*                                  | true
+			"x", "1791201600200"               | true
+			"1791201600199"                    | false
+			W/"1791201600200"                  | false
+			1791201600200                      | false
+			''                                 | false
+			"0123456789abcdef0123456789abcdef" | false
+			"1791201600200-r"                  | false
+			""")
+	void ifMatchPassesOnlyForTheWildcardOrAStrongTagOfTheModificationDate(String ifMatch, boolean passes) {
+		givenEntryModifiedAt("2026-10-05T12:00:00.200Z");
+		MockHttpServletRequest request = request("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", ifMatch);
+
+		if (passes) {
+			assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+		} else {
+			CustomResponseException e = assertThrows(CustomResponseException.class,
+					() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
+			assertEquals(HttpStatus.PRECONDITION_FAILED, e.getStatus());
+		}
+	}
+
+	@Test
+	void ifMatchHeaderLinesAreCombined() {
+		givenEntryModifiedAt("2026-10-05T12:00:00.200Z");
+		MockHttpServletRequest request = request("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"x\"");
+		request.addHeader("If-Match", "\"" + NOON_200_MS + "\"");
+
+		assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+	}
+
+	@Test
+	void matchingIfMatchIgnoresAStaleIfUnmodifiedSince() {
+		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
+		MockHttpServletRequest request = writeRequest("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"" + ONE_PM_MS + "\"");
+
+		assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+	}
+
+	@Test
+	void staleIfMatchFailsDespiteACurrentIfUnmodifiedSince() {
+		givenEntryModifiedAt("2026-10-05T12:00:00.200Z");
+		MockHttpServletRequest request = writeRequest("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"1791201600199\"");
+
+		assertThrows(CustomResponseException.class,
+				() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
+	}
+
+	@ParameterizedTest(name = "cache at {0}, If-Match [{1}] -> passes: {2}")
+	@CsvSource(delimiter = '|', textBlock = """
+			2026-10-05T12:00:00.200Z | "1791205200000"   | true
+			2026-10-05T12:00:00.200Z | "1791201600200"   | true
+			2026-10-05T12:00:00.200Z | "1791201600199"   | false
+			2026-10-05T12:00:00.200Z | W/"1791201600200" | false
+			2026-10-05T12:00:00.200Z | *                 | true
+			                         | "1791205200000"   | true
+			                         | "1791201600200"   | false
+			                         | *                 | false
+			""")
+	void ifMatchOnCachedExternalMetadataComparesWithTheEntryDateAndAnExistingCacheDate(String cached, String ifMatch,
+			boolean passes) {
+		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
+		when(entry.getExternalMetadataCacheDate()).thenReturn(cached == null ? null : Date.from(Instant.parse(cached)));
+		MockHttpServletRequest request = request("PUT", "/{context-id}/{type}/{entry-id}");
+		request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,
+				Map.of("context-id", "ctx", "entry-id", "1", "type", "cached-external-metadata"));
+		request.addHeader("If-Match", ifMatch);
+
+		if (passes) {
+			assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+		} else {
+			assertThrows(CustomResponseException.class,
+					() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
+		}
+	}
+
+	@Test
+	void cacheDateDoesNotPassIfMatchOnLocalMetadata() {
+		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
+		when(entry.getExternalMetadataCacheDate()).thenReturn(Date.from(Instant.parse("2026-10-05T12:00:00.200Z")));
+		MockHttpServletRequest request = request("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"" + NOON_200_MS + "\"");
+
+		assertThrows(CustomResponseException.class,
+				() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
+	}
+
 	@Test
 	void resourceRouteChecksReadResourceBeforeThePrecondition() {
 		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
 		doThrow(new AuthorizationException(null, entry, AccessProperty.ReadResource))
 				.when(principalManager).checkAuthenticatedUserAuthorized(entry, AccessProperty.ReadResource);
 		MockHttpServletRequest request = writeRequest("DELETE", "/{context-id}/resource/{entry-id}");
+
+		assertThrows(AuthorizationException.class,
+				() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
+	}
+
+	@Test
+	void resourceRouteChecksReadResourceBeforeTheIfMatchPrecondition() {
+		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
+		doThrow(new AuthorizationException(null, entry, AccessProperty.ReadResource))
+				.when(principalManager).checkAuthenticatedUserAuthorized(entry, AccessProperty.ReadResource);
+		MockHttpServletRequest request = request("PUT", "/{context-id}/resource/{entry-id}");
+		request.addHeader("If-Match", "\"" + NOON_200_MS + "\"");
 
 		assertThrows(AuthorizationException.class,
 				() -> interceptor.preHandle(request, new MockHttpServletResponse(), null));
@@ -144,9 +256,29 @@ class IfUnmodifiedSinceInterceptorTest {
 	}
 
 	@Test
+	void getWithIfMatchIsNotChecked() {
+		givenEntryModifiedAt("2026-10-05T13:00:00.000Z");
+		MockHttpServletRequest request = request("GET", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"1\"");
+
+		assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+		verifyNoInteractions(contextService, principalManager);
+	}
+
+	@Test
 	void unknownEntryIsLeftToTheController() {
 		when(contextService.getContext("ctx")).thenReturn(mock(Context.class));
 		MockHttpServletRequest request = writeRequest("PUT", "/{context-id}/metadata/{entry-id}");
+
+		assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
+		verifyNoInteractions(principalManager);
+	}
+
+	@Test
+	void unknownEntryWithIfMatchIsLeftToTheController() {
+		when(contextService.getContext("ctx")).thenReturn(mock(Context.class));
+		MockHttpServletRequest request = request("PUT", "/{context-id}/metadata/{entry-id}");
+		request.addHeader("If-Match", "\"1\"");
 
 		assertTrue(interceptor.preHandle(request, new MockHttpServletResponse(), null));
 		verifyNoInteractions(principalManager);
@@ -160,8 +292,13 @@ class IfUnmodifiedSinceInterceptorTest {
 	}
 
 	private static MockHttpServletRequest writeRequest(String method, String pattern) {
-		MockHttpServletRequest request = new MockHttpServletRequest(method, "/ctx/x/1");
+		MockHttpServletRequest request = request(method, pattern);
 		request.addHeader("If-Unmodified-Since", HEADER_DATE);
+		return request;
+	}
+
+	private static MockHttpServletRequest request(String method, String pattern) {
+		MockHttpServletRequest request = new MockHttpServletRequest(method, "/ctx/x/1");
 		request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,
 				Map.of("context-id", "ctx", "entry-id", "1"));
 		request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, pattern);

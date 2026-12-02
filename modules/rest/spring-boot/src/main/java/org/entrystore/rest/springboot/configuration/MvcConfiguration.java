@@ -18,9 +18,9 @@ package org.entrystore.rest.springboot.configuration;
 
 import lombok.RequiredArgsConstructor;
 import org.entrystore.rest.springboot.filter.EndedSessionResponder;
-import org.entrystore.rest.springboot.filter.IfUnmodifiedSinceInterceptor;
 import org.entrystore.rest.springboot.filter.MultipartHandlerInterceptor;
 import org.entrystore.rest.springboot.filter.RequestBodySizeLimiter;
+import org.entrystore.rest.springboot.filter.WritePreconditionInterceptor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -42,7 +42,7 @@ public class MvcConfiguration implements WebMvcConfigurer {
 
 	private final MvcAsyncConfiguration asyncConfig;
 
-	private final IfUnmodifiedSinceInterceptor ifUnmodifiedSinceInterceptor;
+	private final WritePreconditionInterceptor writePreconditionInterceptor;
 
 	private final MultipartHandlerInterceptor multipartHandlerInterceptor;
 
@@ -65,8 +65,8 @@ public class MvcConfiguration implements WebMvcConfigurer {
 	public void addInterceptors(InterceptorRegistry registry) {
 		registry.addInterceptor(multipartHandlerInterceptor);
 		registry.addInterceptor(requestBodySizeLimiter);
-		registry.addInterceptor(ifUnmodifiedSinceInterceptor)
-				.addPathPatterns(IfUnmodifiedSinceInterceptor.PATH_PATTERNS);
+		registry.addInterceptor(writePreconditionInterceptor)
+				.addPathPatterns(WritePreconditionInterceptor.PATH_PATTERNS);
 	}
 
 	/** Goes first, so that the exception reaches neither {@code AppExceptionHandler} nor Spring's resolver logging. */

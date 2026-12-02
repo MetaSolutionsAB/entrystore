@@ -297,8 +297,7 @@ public class ResourceController {
 	 */
 	private static int conditionalStatus(WebRequest webRequest, HttpServletResponse response, Date modified,
 										 int status) {
-		if (modified != null && webRequest.checkNotModified(
-				HttpUtil.createStrongETag(Long.toString(modified.getTime())), modified.getTime())) {
+		if (modified != null && webRequest.checkNotModified(HttpUtil.createDateETag(modified), modified.getTime())) {
 			return response.getStatus();
 		}
 		return status;
@@ -313,8 +312,7 @@ public class ResourceController {
 					.location(entry.getResourceURI());
 		}
 		if (result != CompletionState.ERROR) {
-			responseBuilder
-					.lastModified(entry.getModifiedDate().getTime());
+			HttpUtil.updateResponseWithModificationDateAndETag(responseBuilder, entry.getModifiedDate());
 		}
 
 		return responseBuilder.build();

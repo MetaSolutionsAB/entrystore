@@ -64,7 +64,9 @@ entrystore.data.folder=/srv/entrystore/files/
 ## Cross-origin resource sharing (CORS)
 # entrystore.cors=on|off (default: off)
 # entrystore.cors.origins=*.domain1.com,domain2.*
-# entrystore.cors.headers=X-Custom-Header
+## Request headers cross-origin clients may send, also exposed on responses;
+## If-Match and If-Unmodified-Since let saves detect conflicts
+# entrystore.cors.headers=Content-Type,If-Match,If-Unmodified-Since
 # entrystore.cors.max-age=7200
 
 ## Cross-site request forgery (CSRF) protection.
