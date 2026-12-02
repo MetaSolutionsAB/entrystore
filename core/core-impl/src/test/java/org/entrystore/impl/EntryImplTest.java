@@ -1057,6 +1057,31 @@ public class EntryImplTest extends AbstractCoreTest {
 	}
 
 	@Test
+	public void refreshFromRepository_dropsEveryValueCachedFromTheEntryGraph() {
+		EntryImpl link = (EntryImpl) linkEntry;
+		link.setStatus(URI.create("http://example.com/status/draft"));
+		assertFalse(link.hasAllowedPrincipals(), "precondition: cached as the entry graph was");
+		assertNull(link.getOriginalList(), "precondition: cached as the entry graph was");
+		URI daisy = pm.getPrincipalEntry("Daisy").getResourceURI();
+		URI published = URI.create("http://example.com/status/published");
+		IRI entryIRI = link.getSesameEntryURI();
+		removeFromEntryGraph(link.getEntryURI(), RepositoryProperties.status);
+
+		try (RepositoryConnection rc = rm.getRepository().getConnection()) {
+			// written past the entry, as a context import adds to the entry graph of an entry it keeps
+			rc.add(link.getSesameResourceURI(), RepositoryProperties.Read, iri(daisy.toString()), entryIRI);
+			rc.add(entryIRI, RepositoryProperties.status, iri(published.toString()), entryIRI);
+			rc.add(entryIRI, RepositoryProperties.originallyCreatedIn, iri(listEntry.getResourceURI().toString()),
+					entryIRI);
+			link.refreshFromRepository(rc);
+		}
+
+		assertTrue(link.hasAllowedPrincipals());
+		assertEquals(published, link.getStatus());
+		assertEquals(listEntry.getResourceURI().toString(), link.getOriginalList());
+	}
+
+	@Test
 	public void setResourceURI_firesOneEntryUpdatedAfterUpdatingTheIndex() {
 		URI oldURI = linkEntry.getResourceURI();
 		URI newURI = URI.create("http://example.com/renamed");

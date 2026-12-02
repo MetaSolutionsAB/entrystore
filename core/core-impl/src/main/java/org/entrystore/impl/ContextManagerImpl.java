@@ -22,6 +22,7 @@ import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.model.ValueFactory;
+import org.eclipse.rdf4j.model.vocabulary.RDF;
 import org.eclipse.rdf4j.query.Binding;
 import org.eclipse.rdf4j.query.BindingSet;
 import org.eclipse.rdf4j.query.MalformedQueryException;
@@ -86,6 +87,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -115,6 +117,17 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 
 	/** C0/C1 controls, format characters such as bidi overrides, and the Unicode line separators. */
 	private static final Pattern CONTROL_CHARACTERS = Pattern.compile("[\\p{Cc}\\p{Cf}\\u2028\\u2029]");
+
+	/**
+	 * What an entry graph states about the entry itself, besides its built-in types ({@link EntryImpl#isBuiltInType}).
+	 * An import adds none of it to the entry graph of an entry that exists, the context entry or a kept one, which
+	 * keeps its own.
+	 */
+	private static final Set<IRI> OWN_BOOKKEEPING = Set.of(RepositoryProperties.resource, RepositoryProperties.metadata,
+			RepositoryProperties.relation, RepositoryProperties.externalMetadata,
+			RepositoryProperties.cachedExternalMetadata, RepositoryProperties.Created, RepositoryProperties.Creator,
+			RepositoryProperties.cached, RepositoryProperties.status, RepositoryProperties.originallyCreatedIn,
+			RepositoryProperties.Modified);
 
 	/** Deletes the graphs of removed contexts. Package-private for RepositoryManagerImpl and tests. */
 	final ContextRemover contextRemover;
@@ -434,8 +447,11 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 	private record ImportedStatements(Set<Statement> statements, List<Statement> index, int counter, long skipped) {
 	}
 
-	/** The removal of the entries an import replaces, and the lists it keeps, whose members it may change. */
-	private record ImportPlan(EntryPurge purge, List<EntryImpl> keptLists) {
+	/**
+	 * The removal of the entries an import replaces, and the entries it keeps, with the lists among them whose members
+	 * it may change.
+	 */
+	private record ImportPlan(EntryPurge purge, List<EntryImpl> keptLists, Set<IRI> kept) {
 	}
 
 	/**
@@ -591,11 +607,17 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 		ValueFactory vf = entry.repository.getValueFactory();
 		Set<IRI> replaced = new LinkedHashSet<>();
 		List<EntryImpl> keptLists = new ArrayList<>();
+		Set<IRI> kept = new LinkedHashSet<>();
 		for (URI child : cont.getChildEntryURIsFromStore()) {
+			IRI childIRI = vf.createIRI(child.toString());
 			if (!cont.isKeptByImport(child)) {
-				replaced.add(vf.createIRI(child.toString()));
-			} else if (cont.getByEntryURI(child) instanceof EntryImpl kept && kept.getGraphType() == GraphType.List) {
-				keptLists.add(kept);
+				replaced.add(childIRI);
+				continue;
+			}
+			kept.add(childIRI);
+			if (cont.getByEntryURI(child) instanceof EntryImpl keptEntry
+					&& keptEntry.getGraphType() == GraphType.List) {
+				keptLists.add(keptEntry);
 			}
 		}
 		EntryPurge purge = EntryPurge.plan(cont, replaced);
@@ -605,15 +627,18 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 		whileImportPrepares.run();
 		log.info("Removing {} entries ({} statements) of context {}", replaced.size(), purge.statementCount(),
 				cont.id);
-		return new ImportPlan(purge, keptLists);
+		return new ImportPlan(purge, keptLists, kept);
 	}
 
 	/**
 	 * Removes the planned entries and adds the imported statements in one transaction under the monitor, rewrites the
 	 * context's index triples and counter, and drops every tree removal marker in the context, which ends those
-	 * removals, as a marker may name a list the import replaces. Then, still under the monitor, ends at once those
-	 * waiting for a retry, publishes the removal and drops what memory holds of the context's indexes and of the lists
-	 * kept, whose members the import may have changed.
+	 * removals, as a marker may name a list the import replaces. The context entry and a kept entry the store holds
+	 * keep their own bookkeeping ({@link #OWN_BOOKKEEPING}): {@link EntryPurge#apply} stamps the context entry
+	 * modified, and a kept entry is stamped only when the import changes its entry graph. Then, still under the
+	 * monitor, ends at once those waiting for a retry, publishes the removal, drops what memory holds of the context's
+	 * indexes and of the lists kept, whose members the import may have changed, and reloads what memory holds of the
+	 * entries whose entry graph it changed.
 	 *
 	 * @return how long the monitor was held, in milliseconds
 	 */
@@ -623,6 +648,8 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 			if (cont.isDeleted()) {
 				throw new ContextRemovalPendingException("Context " + cont.id + " has been removed");
 			}
+			IRI contextEntryGraph = ((EntryImpl) cont.getEntry()).getSesameEntryURI();
+			Set<IRI> changedGraphs;
 			RepositoryConnection rc = null;
 			try {
 				rc = entry.getRepository().getConnection();
@@ -638,8 +665,12 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 				rc.remove(cont.resourceURI, RepositoryProperties.counter, null, cont.resourceURI);
 				rc.add(cont.resourceURI, RepositoryProperties.counter,
 						rc.getValueFactory().createLiteral(imported.counter()), cont.resourceURI);
-				rc.add(imported.index());
-				rc.add(imported.statements());
+				Set<IRI> existing = existingEntryGraphs(rc, plan.kept(), contextEntryGraph);
+				// an existing entry keeps its resource and external metadata, so the store holds their index triples
+				rc.add(imported.index().stream().filter(index -> !existing.contains(index.getObject())).toList());
+				changedGraphs = changedEntryGraphs(rc, imported.statements(), existing);
+				rc.add(withoutOwnBookkeeping(imported.statements(), existing));
+				stampModified(rc, changedGraphs.stream().filter(graph -> !graph.equals(contextEntryGraph)).toList());
 				rc.commit();
 			} catch (Exception e) {
 				if (rc != null) {
@@ -666,8 +697,120 @@ public class ContextManagerImpl extends EntryNamesContext implements ContextMana
 					list.invalidateChildren();
 				}
 			}
+			reloadChanged(cont, plan, changedGraphs);
 			return System.currentTimeMillis() - start;
 		}
+	}
+
+	/**
+	 * The entry graphs the import adds to rather than creates: the context entry's, and those of the kept entries the
+	 * store holds.
+	 */
+	private static Set<IRI> existingEntryGraphs(RepositoryConnection rc, Set<IRI> kept, IRI contextEntryGraph) {
+		Set<IRI> existing = new HashSet<>();
+		existing.add(contextEntryGraph);
+		for (IRI entryURI : kept) {
+			if (rc.hasStatement(entryURI, RepositoryProperties.resource, null, false, entryURI)) {
+				existing.add(entryURI);
+			}
+		}
+		return existing;
+	}
+
+	/**
+	 * The entry graphs among {@code existing} to which the import adds a statement the store does not hold. Read
+	 * before the imported statements are added.
+	 */
+	private static Set<IRI> changedEntryGraphs(RepositoryConnection rc, Set<Statement> imported, Set<IRI> existing) {
+		Set<IRI> changed = new HashSet<>();
+		for (Statement statement : imported) {
+			if (statement.getContext() instanceof IRI graph && existing.contains(graph) && !changed.contains(graph)
+					&& !isOwnBookkeeping(statement, existing) && !rc.hasStatement(statement, false, graph)) {
+				changed.add(graph);
+			}
+		}
+		return changed;
+	}
+
+	/**
+	 * The imported statements without the bookkeeping they state in the {@code existing} entry graphs; a view, so that
+	 * an import's statements are not copied under the monitor.
+	 */
+	private static Iterable<Statement> withoutOwnBookkeeping(Set<Statement> imported, Set<IRI> existing) {
+		return () -> imported.stream().filter(statement -> !isOwnBookkeeping(statement, existing)).iterator();
+	}
+
+	private static boolean isOwnBookkeeping(Statement statement, Set<IRI> existing) {
+		IRI predicate = statement.getPredicate();
+		return existing.contains(statement.getContext()) && (OWN_BOOKKEEPING.contains(predicate)
+				|| (predicate.equals(RDF.TYPE) && EntryImpl.isBuiltInType(statement.getObject())));
+	}
+
+	/**
+	 * Stamps the entries modified in the store only, without recording the importing user as a contributor;
+	 * {@link #reloadChanged} brings the date into memory.
+	 */
+	private static void stampModified(RepositoryConnection rc, Collection<IRI> entryURIs) {
+		Literal now = rc.getValueFactory().createLiteral(new Date());
+		for (IRI entryURI : entryURIs) {
+			rc.remove(entryURI, RepositoryProperties.Modified, null, entryURI);
+			rc.add(entryURI, RepositoryProperties.Modified, now, entryURI);
+		}
+	}
+
+	/**
+	 * After the commit, under the monitor: reloads from the store each instance memory holds of an entry whose entry
+	 * graph the import changed, which are the context entry the context holds, a kept list the plan holds and the
+	 * cached one. Reloaded in place rather than evicted, so that a request holding one sees the committed state; each
+	 * graph is read once. One that cannot be reloaded is evicted, which cannot detach the context entry the context
+	 * holds; a failure is only logged, since the import has committed.
+	 */
+	private void reloadChanged(ContextImpl cont, ImportPlan plan, Set<IRI> changed) {
+		Map<IRI, Set<EntryImpl>> held = new HashMap<>();
+		hold(held, changed, (EntryImpl) cont.getEntry());
+		plan.keptLists().forEach(keptList -> hold(held, changed, keptList));
+		for (IRI entryURI : changed) {
+			if (softCache.getByEntryURI(URI.create(entryURI.stringValue())) instanceof EntryImpl cached) {
+				hold(held, changed, cached);
+			}
+		}
+		if (held.isEmpty()) {
+			return;
+		}
+		try (RepositoryConnection reader = entry.getRepository().getConnection()) {
+			Map<IRI, List<Statement>> graphs = new ExactRemoval(entry.repositoryManager).read(reader, held.keySet());
+			held.forEach((graph, instances) -> instances.forEach(
+					instance -> reload(cont, instance, graphs.get(graph))));
+		} catch (RuntimeException e) {
+			log.error("Context {} was imported, but the entries it changed could not be reloaded from the store: {}",
+					cont.id, e.getMessage(), e);
+			held.values().forEach(instances -> instances.forEach(softCache::remove));
+		}
+	}
+
+	private static void hold(Map<IRI, Set<EntryImpl>> held, Set<IRI> changed, EntryImpl instance) {
+		IRI entryURI = instance.getSesameEntryURI();
+		if (changed.contains(entryURI)) {
+			held.computeIfAbsent(entryURI, uri -> Collections.newSetFromMap(new IdentityHashMap<>())).add(instance);
+		}
+	}
+
+	/**
+	 * Loads the instance from its entry graph as read, and evicts it if that fails; every instance of the entry is
+	 * loaded from the same graph, so evicting by its URI drops no instance that loaded.
+	 */
+	private void reload(ContextImpl cont, EntryImpl instance, List<Statement> entryGraph) {
+		try {
+			if (instance.load(entryGraph)) {
+				return;
+			}
+			log.error("Context {} was imported, but entry {} has no entry graph to reload", cont.id,
+					instance.getEntryURI());
+		} catch (RuntimeException e) {
+			log.error("Context {} was imported, but entry {} could not be reloaded from the store: {}", cont.id,
+					instance.getEntryURI(), e.getMessage(), e);
+		}
+		softCache.remove(instance);
 	}
 
 	/** Starts a Solr reindex of the imported context, if Solr is used; a failure to start it is only logged. */
