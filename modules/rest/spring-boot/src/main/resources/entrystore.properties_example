@@ -588,14 +588,21 @@ entrystore.solr.extract-fulltext=off
 ## http://x normalizes to http://x:80 and https://x to https://x:443. The origin of
 ## entrystore.rowstore.url above (when set) is implicitly trusted for the DELETE path,
 ## so single-host RowStore deployments need no additional configuration here.
+## A listed origin, like the RowStore origin, is exempt from the same checks as a host on
+## entrystore.proxy.whitelist.local below.
 ## Use contiguous indices from .1; a bare value is a one-element list, and .0, .01 or an entry after a gap is ignored and logged.
 # entrystore.proxy.remote-resource.delete.whitelist.1=http://rowstore.internal:8282
 # entrystore.proxy.remote-resource.delete.whitelist.2=https://other-rowstore.example.com
 
 ## SSRF whitelist for the proxy-GET path. Entries are bare hostnames, not origin URLs.
-## A listed host is exempt from the SSRF hostname blacklist AND from the loopback,
-## site-local and link-local checks on the address it resolves to, so list only hosts
-## that are meant to be reachable from the server.
+## A listed host is exempt from the SSRF hostname blacklist AND from the private-address
+## check on the address it resolves to (loopback, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+## 100.64.0.0/10, link-local, fc00::/7, fec0::/10), so list only hosts that are meant to be
+## reachable from the server. NAT64 (64:ff9b::/96) and IPv4-mapped addresses are checked as the
+## IPv4 address they embed. Reserved addresses (unspecified, "this network", 192.0.0.0/24,
+## multicast, 240.0.0.0/4 including broadcast, documentation, benchmarking, 6to4, 2001::/23
+## including Teredo, and any other IPv6 address outside 2000::/3 not named in this paragraph)
+## are rejected for every host.
 ## Use contiguous indices from .1; a bare value, a gap, .0 or .01 is read as 5.x read it, and ignored entries are logged.
 # entrystore.proxy.whitelist.local.1=cache.internal
 # entrystore.proxy.whitelist.local.2=metadata.internal
