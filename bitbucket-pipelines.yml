@@ -6,12 +6,12 @@ options:
 stepdefinitions:
   - build: &build
       name: Build
+      image: metasolutions/jdk-temurin-ci:25
       size: 4x
       caches:
         - maven
         - maven-wrapper-dists
       script:
-        - apt-get update && apt-get install -y --no-install-recommends unzip curl
         - java -version
         - ./mvnw --version
         - export TESTCONTAINERS_RYUK_DISABLED=true
@@ -97,6 +97,16 @@ stepdefinitions:
         - docker-medium
       caches:
         - docker
+  # Run weekly by a Bitbucket schedule on develop. A failed check stops the push, so builds keep the previous :25.
+  - ci-image: &ci-image
+      name: CI image
+      script:
+        - docker login -u $DOCKER_HUB_USER -p $DOCKER_HUB_PASSWORD
+        - docker build -f docker/ci/Dockerfile --pull --no-cache --tag metasolutions/jdk-temurin-ci:25 docker/ci
+        - docker run --rm metasolutions/jdk-temurin-ci:25 sh -c 'java -version && curl --version && unzip -v'
+        - docker push metasolutions/jdk-temurin-ci:25
+      services:
+        - docker
   # trivy was activated as a step before build, but it took a long time to run (~7 mins) and we also have Snyk
   # which is not as intrusive as a mandatory scanning step in the repo; deactivating it for now
   #- trivy: &trivy
@@ -122,6 +132,9 @@ pipelines:
       - step: *build
       - step: *deploy
       - step: *dockerhub
+  custom:
+    ci-image:
+      - step: *ci-image
 
 definitions:
   caches:
