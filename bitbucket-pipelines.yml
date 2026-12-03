@@ -118,7 +118,8 @@ pipelines:
       - step: *build
       - step:
           <<: *deploy
-          # GPG_SIGN_KEY is a deployment variable of this environment, so other branches cannot read it
+          # GPG_SIGN_KEY is a deployment variable of this environment. It is only protected from other
+          # branches if the environment is restricted to this branch (Bitbucket deployment permissions).
           deployment: production
       - step: *dockerhub-scanned
     'release/*':
@@ -128,7 +129,8 @@ pipelines:
       - step: *build
       - step:
           <<: *deploy
-          # GPG_SIGN_KEY is a deployment variable of this environment, so other branches cannot read it
+          # GPG_SIGN_KEY is a deployment variable of this environment. It is only protected from other
+          # branches if the environment is restricted to this branch (Bitbucket deployment permissions).
           deployment: staging
       - step: *dockerhub
 
