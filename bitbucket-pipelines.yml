@@ -43,6 +43,9 @@ stepdefinitions:
         - gpg --version
         - echo $GPG_SIGN_KEY | base64 -d | gpg --import
         - gpg --list-secret-keys
+        # Release signing uses a signing-only subkey; the primary key stays offline ("sec#").
+        # See dev docs: Infrastructure > Security > Release signing key.
+        - if gpg --list-secret-keys --with-colons | awk -F':' '$1 == "sec" && $15 == "+"' | grep -q .; then echo "WARNING - the primary secret key is available in CI; GPG_SIGN_KEY should contain only the signing subkey"; fi
         - export VERSION=`cat VERSION.txt` && echo $VERSION
         # We allow semantic versioning plus x.y-z (e.g. 4.10-SNAPSHOT which does not exactly conform to semver)
         - echo $VERSION | grep -P -q '^(0|[1-9]\d*)\.(0|[1-9]\d*)(\.*)(0*|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
@@ -113,14 +116,20 @@ pipelines:
   branches:
     master:
       - step: *build
-      - step: *deploy
+      - step:
+          <<: *deploy
+          # GPG_SIGN_KEY is a deployment variable of this environment, so other branches cannot read it
+          deployment: production
       - step: *dockerhub-scanned
     'release/*':
       - step: *build
       - step: *dockerhub-scanned
     develop:
       - step: *build
-      - step: *deploy
+      - step:
+          <<: *deploy
+          # GPG_SIGN_KEY is a deployment variable of this environment, so other branches cannot read it
+          deployment: staging
       - step: *dockerhub
 
 definitions:
