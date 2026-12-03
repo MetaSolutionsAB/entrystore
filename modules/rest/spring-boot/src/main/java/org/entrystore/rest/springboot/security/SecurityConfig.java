@@ -144,6 +144,7 @@ public class SecurityConfig {
 
 	private final CsrfRequestMatcher csrfRequestMatcher;
 	private final CsrfCookieFilter csrfCookieFilter;
+	private final RequestOriginFilter requestOriginFilter;
 
 	private final AuthTokenCookies authTokenCookies;
 
@@ -185,9 +186,12 @@ public class SecurityConfig {
 	private String csrfCookieName;
 
 	// Default is false until the common EntryStore clients echo the XSRF-TOKEN cookie as an
-	// X-XSRF-TOKEN header on mutations — see ENTRYSTORE-1008 for the compatibility discussion.
+	// X-XSRF-TOKEN header on mutations; the origin check below needs nothing from a client.
 	@Value("${entrystore.csrf.enabled:false}")
 	private boolean csrfEnabled;
+
+	@Value("${entrystore.csrf.origin-check:true}")
+	private boolean originCheckEnabled;
 
 	// When false, an unknown or expired session cookie is expired and the request is served as guest instead of 401
 	@Value("${entrystore.auth.cookie.invalid-token-error:true}")
@@ -224,10 +228,22 @@ public class SecurityConfig {
 			// Migration escape hatch for clients that do not yet echo the XSRF-TOKEN cookie as
 			// X-XSRF-TOKEN. CsrfCookieFilter is deliberately not registered either, so no
 			// XSRF-TOKEN cookie is issued while enforcement is off.
-			log.warn("CSRF protection is DISABLED (entrystore.csrf.enabled=false). Cookie-authenticated "
-					+ "sessions are exposed to cross-site request forgery; use only as a temporary measure "
-					+ "until all clients send the X-XSRF-TOKEN header.");
 			http.csrf(AbstractHttpConfigurer::disable);
+		}
+
+		if (originCheckEnabled) {
+			// After CorsFilter, so that an origin CORS allows can read the rejection.
+			http.addFilterBefore(requestOriginFilter, CsrfFilter.class);
+			if (!csrfEnabled) {
+				log.info("The CSRF token check is off (entrystore.csrf.enabled=false); the origin of "
+						+ "state-changing requests is checked");
+			}
+		} else if (csrfEnabled) {
+			log.info("The origin of state-changing requests is not checked (entrystore.csrf.origin-check=false)");
+		} else {
+			log.warn("CSRF protection is DISABLED (entrystore.csrf.enabled=false and "
+					+ "entrystore.csrf.origin-check=false). Cookie-authenticated sessions are exposed to "
+					+ "cross-site request forgery; use only as a temporary measure.");
 		}
 
 		var entryPoint = isHttpBasicEnabled() ? authChallengeAwareEntryPoint(customEntryPoint) : customEntryPoint;
@@ -674,6 +690,13 @@ public class SecurityConfig {
 	@Bean
 	public FilterRegistrationBean<CsrfCookieFilter> disableCsrfCookieFilterAutoRegistration() {
 		FilterRegistrationBean<CsrfCookieFilter> reg = new FilterRegistrationBean<>(csrfCookieFilter);
+		reg.setEnabled(false);
+		return reg;
+	}
+
+	@Bean
+	public FilterRegistrationBean<RequestOriginFilter> disableRequestOriginFilterAutoRegistration() {
+		FilterRegistrationBean<RequestOriginFilter> reg = new FilterRegistrationBean<>(requestOriginFilter);
 		reg.setEnabled(false);
 		return reg;
 	}

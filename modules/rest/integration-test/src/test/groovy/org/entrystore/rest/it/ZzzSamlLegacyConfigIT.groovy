@@ -99,12 +99,14 @@ class ZzzSamlLegacyConfigIT extends KeycloakBaseSpec {
 			spPostData['RelayState'] = samlRelayState
 		}
 
-		and: 'a session cookie without an X-XSRF-TOKEN header, so only the CSRF exemption lets the POST through'
+		and: 'a session cookie without an X-XSRF-TOKEN header, so only the CSRF exemption lets the POST through,'
+		and: 'the headers a browser adds when the identity provider posts the form'
 		def adminSessionCookie = EntryStoreClient.toCookieHeader([EntryStoreClient.loginIsolated('admin').authCookie as String])
 
 		when: 'POST SAMLResponse back to Service Provider'
 		def spCallbackConn = EntryStoreClient.postRequest(spCallbackUrl, createFormBody(spPostData),
-			null, 'application/x-www-form-urlencoded', [Cookie: adminSessionCookie])
+			null, 'application/x-www-form-urlencoded',
+			[Cookie: adminSessionCookie, 'Origin': 'http://idp.example.net', 'Sec-Fetch-Site': 'cross-site'])
 
 		then: 'Service Provider should authenticate the user, redirecting to success URL'
 		spCallbackConn.getResponseCode() in [302, 303, 307]

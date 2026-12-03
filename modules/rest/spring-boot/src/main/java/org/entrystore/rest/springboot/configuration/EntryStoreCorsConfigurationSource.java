@@ -136,6 +136,13 @@ public class EntryStoreCorsConfigurationSource implements CorsConfigurationSourc
 		return perRequest;
 	}
 
+	/**
+	 * Whether the origin matches {@code entrystore.cors.origins.allow-credentials}. False when CORS is off.
+	 */
+	public boolean allowsCredentials(String origin) {
+		return policies != null && policies.credential().checkOrigin(origin.toLowerCase(Locale.ROOT)) != null;
+	}
+
 	/** Credentials first: an origin on both lists must keep getting {@code Allow-Credentials: true}. */
 	private static @Nullable CorsConfiguration matchingPolicy(Policies policies, String normalizedOrigin) {
 		if (policies.credential().checkOrigin(normalizedOrigin) != null) {

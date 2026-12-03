@@ -70,13 +70,19 @@ entrystore.data.folder=/srv/entrystore/files/
 ## Cross-site request forgery (CSRF) protection.
 ## When enabled, cookie-authenticated mutating requests (POST/PUT/PATCH/DELETE) must echo the
 ## XSRF-TOKEN cookie value in the X-XSRF-TOKEN request header. When disabled, no token is
-## required and no XSRF-TOKEN cookie is issued. SECURITY: the default is off because common
-## EntryStore clients do not send the token header yet (ENTRYSTORE-1008); enable this once all
-## cookie-authenticated clients of the installation send X-XSRF-TOKEN, since without it cookie
-## sessions are open to CSRF attacks.
+## required and no XSRF-TOKEN cookie is issued. The default is off because common EntryStore
+## clients do not send the token header yet (ENTRYSTORE-1008); the origin check below is on by
+## default and needs nothing from a client. Enable the token as well once all cookie-authenticated
+## clients of the installation send X-XSRF-TOKEN.
 # entrystore.csrf.enabled=true|false (default: false)
 ## Name of the CSRF token cookie.
 # entrystore.csrf.cookie-name=XSRF-TOKEN
+## A POST, PUT, PATCH or DELETE request that carries the session cookie or an Authorization header is
+## answered 403 when a browser sent it from another origin. It is accepted when its Sec-Fetch-Site header
+## is same-origin or none, when its Origin header is the origin of entrystore.baseurl.folder or matches
+## entrystore.cors.origins.allow-credentials, or when it has neither header (not a browser). A frontend
+## served from another origin must therefore be listed in entrystore.cors.origins.allow-credentials.
+# entrystore.csrf.origin-check=true|false (default: true)
 
 ## HTTP Server response header.
 ## Default: EntryStore/<version-from-VERSION.txt>.

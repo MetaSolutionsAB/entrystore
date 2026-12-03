@@ -19,6 +19,7 @@ package org.entrystore.rest.it
 import org.entrystore.rest.it.util.EntryStoreClient
 
 import static java.net.HttpURLConnection.HTTP_CREATED
+import static java.net.HttpURLConnection.HTTP_FORBIDDEN
 import static java.net.HttpURLConnection.HTTP_OK
 
 /**
@@ -73,5 +74,21 @@ class ZzzCsrfDisabledIT extends BaseSpec {
 
 		then:
 		conn.getResponseCode() == HTTP_CREATED
+	}
+
+	def "POST as cookie-authenticated user from a foreign origin is answered 403 when CSRF protection is disabled"() {
+		given: 'a fresh admin session'
+		def login = EntryStoreClient.postRequest('/auth/cookie',
+			'auth_username=admin&auth_password=adminpass', '', 'application/x-www-form-urlencoded')
+		assert login.getResponseCode() == HTTP_OK
+		def authToken = EntryStoreClient.findCookieValue(login, 'auth_token')
+
+		when:
+		def conn = EntryStoreClient.postRequest('/_principals/groups?name=foreignOriginGroup', '{}', '',
+			'application/json', [Cookie: 'auth_token=' + authToken, 'Origin': 'http://example.com',
+								 'Sec-Fetch-Site': 'cross-site'])
+
+		then:
+		conn.getResponseCode() == HTTP_FORBIDDEN
 	}
 }

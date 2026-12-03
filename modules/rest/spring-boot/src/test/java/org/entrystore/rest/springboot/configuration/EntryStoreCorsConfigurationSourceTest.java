@@ -27,6 +27,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -187,6 +188,28 @@ class EntryStoreCorsConfigurationSourceTest {
 
 		assertNotNull(config);
 		assertEquals(Boolean.FALSE, config.getAllowCredentials());
+	}
+
+	@ParameterizedTest(name = "{0} is allowed credentials: {1}")
+	@CsvSource({
+			"http://localhost:3000, true",  // on the credentials list
+			"http://LOCALHOST:3000, true",  // matching is case-insensitive
+			"http://example.com,    false", // on the plain list only
+			"http://disallowed.org, false", // on neither list
+			"null,                  false", // what a browser sends for an opaque origin
+	})
+	void allowsCredentials_onlyForTheCredentialsList(String origin, boolean expected) {
+		var source = new EntryStoreCorsConfigurationSource(properties(ORIGINS, CREDENTIAL_ORIGINS));
+
+		assertEquals(expected, source.allowsCredentials(origin));
+	}
+
+	@Test
+	void allowsCredentials_corsOff_isFalse() {
+		var source = new EntryStoreCorsConfigurationSource(
+				new CorsProperties(false, ORIGINS, CREDENTIAL_ORIGINS, "", -1));
+
+		assertFalse(source.allowsCredentials("http://localhost:3000"));
 	}
 
 	private static CorsProperties properties(String origins, String credentialOrigins) {
