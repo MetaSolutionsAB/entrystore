@@ -1813,15 +1813,13 @@ public class SolrSearchIndex implements SearchIndex {
 			}
 		}
 
-		if (!relatedEntries.isEmpty()) {
-			Set<URI> mainEntryACL = entry.getAllowedPrincipalsFor(AccessProperty.ReadMetadata);
-			for (Entry relE : relatedEntries) {
-				if (mainEntryACL.equals(relE.getAllowedPrincipalsFor(AccessProperty.ReadMetadata))) {
-					log.debug("Adding " + relE.getEntryURI() + " to related property index of " + entry.getEntryURI());
-					addGenericMetadataFields(doc, relE.getMetadataGraph(), true);
-				} else {
-					log.debug("ACLs of " + entry.getEntryURI() + " and " + relE.getEntryURI() + " do not match, not adding to related property index");
-				}
+		for (Entry relE : relatedEntries) {
+			if (RelatedMetadataAccess.mayCopy(entry, relE)) {
+				log.debug("Adding {} to related property index of {}", relE.getEntryURI(), entry.getEntryURI());
+				addGenericMetadataFields(doc, relE.getMetadataGraph(), true);
+			} else {
+				log.debug("Not adding {} to related property index of {}, since its read access does not cover that "
+						+ "of the latter", relE.getEntryURI(), entry.getEntryURI());
 			}
 		}
 	}
