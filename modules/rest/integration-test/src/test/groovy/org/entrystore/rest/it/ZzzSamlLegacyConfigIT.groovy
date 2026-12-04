@@ -50,6 +50,7 @@ class ZzzSamlLegacyConfigIT extends KeycloakBaseSpec {
 
 		log.info('Starting EntryStoreApp with a 5.x SAML configuration')
 		// No 'saml' profile and no spring.security.saml2.* keys: the registration comes from the 5.x keys only.
+		// entrystore-it.properties adds the 6.x keys default-idp and idp.keycloak.user-auto-provisioning.
 		startOwnedApp([
 			'--entrystore.auth.saml=new',
 			'--entrystore.auth.saml.idps.1=keycloak',
@@ -62,7 +63,7 @@ class ZzzSamlLegacyConfigIT extends KeycloakBaseSpec {
 		])
 	}
 
-	def '1. GET /auth/saml should send an AuthnRequest with the 5.x ACS URL and NameID format'() {
+	def '1. GET /auth/saml should send the unsigned AuthnRequest of 5.x in a POST form'() {
 		when:
 		def connection = EntryStoreClient.getRequest('/auth/saml' +
 			convertMapToQueryParams([idp: 'keycloak', successurl: successLoginUrl]), null, null)
@@ -80,6 +81,10 @@ class ZzzSamlLegacyConfigIT extends KeycloakBaseSpec {
 		authnRequest.contains('AssertionConsumerServiceURL="' + legacyAcsUrl + '?idp=keycloak"')
 		// 5.x always asked for this NameID format.
 		authnRequest.contains('NameIDPolicy Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"')
+		authnRequest =~ /Issuer[^>]*>EntrystoreDev1</
+		authnRequest.contains('ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"')
+		authnRequest.contains('Destination="' + getKeycloakSamlRealmUrl() + '"')
+		!authnRequest.contains('Signature')
 
 		cleanup: 'store the request for the next step'
 		this.samlRequestSaved = samlRequest
