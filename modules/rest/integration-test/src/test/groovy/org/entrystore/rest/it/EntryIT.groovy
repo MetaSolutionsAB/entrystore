@@ -2566,6 +2566,29 @@ class EntryIT extends BaseSpec {
 		resourceConn.getInputStream().readAllBytes() == file.getBytes()
 	}
 
+	def "PUT /{context-id}/entry/{entry-id} without the file size of a file entry should keep the size"() {
+		given:
+		def fileContextId = 'resourceRename'
+		getOrCreateContext([contextId: fileContextId])
+		def entryId = 'sizedFile'
+		def resourceUri = EntryStoreClient.baseUrl + '/' + fileContextId + '/resource/' + entryId
+		def extent = NameSpaceConst.DC_TERMS + 'extent'
+		getOrCreateEntry(fileContextId, [id: entryId], [:])
+		def file = createTempBinaryFile('sized', '.bin', 'file content whose size is kept'.bytes)
+		assert EntryStoreClient.putRequestFile('/' + fileContextId + '/resource/' + entryId, file, 'admin',
+			'application/octet-stream').getResponseCode() == HTTP_CREATED
+		def putBody = entryInfo(fileContextId, entryId)
+		assert putBody[resourceUri].remove(extent) != null
+
+		when:
+		def editEntryConn = EntryStoreClient.putRequest('/' + fileContextId + '/entry/' + entryId,
+			JsonOutput.toJson(putBody), 'admin', 'application/json')
+
+		then:
+		editEntryConn.getResponseCode() == HTTP_NO_CONTENT
+		entryInfo(fileContextId, entryId)[resourceUri][extent].collect { it['value'] as long } == [file.length()]
+	}
+
 	def "PUT /{context-id}/entry/{entry-id} renaming a linkreference whose external metadata URI is its resource URI should keep the external metadata URI"() {
 		given:
 		def renameContextId = 'resourceRename'

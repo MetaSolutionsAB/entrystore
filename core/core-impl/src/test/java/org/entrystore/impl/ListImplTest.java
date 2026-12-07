@@ -389,6 +389,21 @@ public class ListImplTest extends AbstractCoreTest {
 	}
 
 	@Test
+	public void copyFileEntryBetweenContexts_givesTheCopyTheSizeOfItsDataFile(@TempDir Path tempDataDir)
+		throws IOException, QuotaException {
+		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());
+		CrossContextLists lists = listsInTwoContexts();
+		Entry original = fileIn(lists.source(), lists.sourceList(), "payload");
+		// a stored size that the file does not have must not reach the copy
+		original.setFileSize(1L);
+
+		EntryImpl copy = ((ListImpl) lists.targetList().getResource()).copyEntryHere((EntryImpl) original);
+
+		copy.load();
+		assertEquals("payload".length(), copy.getFileSize());
+	}
+
+	@Test
 	public void moveFileEntryWithoutDataBetweenContexts_movesTheEntry(@TempDir Path tempDataDir)
 		throws IOException, QuotaException {
 		rm.getConfiguration().setProperty(Settings.DATA_FOLDER, tempDataDir.toString());

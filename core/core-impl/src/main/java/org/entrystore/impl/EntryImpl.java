@@ -1390,6 +1390,9 @@ public class EntryImpl implements Entry {
 	/**
 	 * Holds the repository monitor from reading the current resource URI to the final write, so a concurrent
 	 * rename cannot change the URI the submitted graph was rewritten to.
+	 * <p>
+	 * The file size is kept as stored, whatever the submitted graph says: it describes the data file, so only
+	 * {@link #setFileSize(long)} sets it.
 	 */
 	private void setGraphSynchronized(Model submitted) {
 		Model oldGraph = getGraph();
@@ -1398,6 +1401,7 @@ public class EntryImpl implements Entry {
 		Model metametadata = submitted;
 		URI newResourceURI = null;
 		IRI oldResourceURI = this.resURI;
+		Set<Value> storedFileSize = oldGraph.filter(oldResourceURI, RepositoryProperties.fileSize, null).objects();
 		Iterator<Statement> resourceURIStmnts = submitted.filter(this.entryURI, RepositoryProperties.resource, null).iterator();
 		if (resourceURIStmnts.hasNext() && resourceURIStmnts.next().getObject() instanceof IRI newResourceIRI
 				&& !newResourceIRI.equals(oldResourceURI)) {
@@ -1438,6 +1442,7 @@ public class EntryImpl implements Entry {
                     removeInverseRelations(rc);
 					rc.clear(entryURI);
 
+					IRI resourceURI = getSesameResourceURI();
 					for (Statement statement : metametadata) {
 						IRI predicate = statement.getPredicate();
 						if (predicate.stringValue().startsWith(RepositoryProperties.NSbase)) {
@@ -1489,6 +1494,9 @@ public class EntryImpl implements Entry {
 						} else if (this.provenance != null
 								&& this.provenance.hasProvenanceCharacter(statement)) {
 							//Filter out provenance as it will be added back in a controlled manner below
+						} else if (predicate.equals(RepositoryProperties.fileSize)
+								&& resourceURI.equals(statement.getSubject())) {
+							//In the basic structure below.
 						} else {
 							rc.add(statement, entryURI);
 						}
@@ -1500,8 +1508,11 @@ public class EntryImpl implements Entry {
 					setGraphType(this.graphType, rc);
 					setResourceType(this.repType, rc);
 
-					rc.add(entryURI, RepositoryProperties.resource, getSesameResourceURI(), entryURI);
+					rc.add(entryURI, RepositoryProperties.resource, resourceURI, entryURI);
 					rc.add(entryURI, RepositoryProperties.relation, this.relationURI, entryURI);
+					for (Value fileSize : storedFileSize) {
+						rc.add(resourceURI, RepositoryProperties.fileSize, fileSize, entryURI);
+					}
 					if (localMdURI != null) {
 						rc.add(entryURI, RepositoryProperties.metadata, localMdURI, entryURI);
 					}

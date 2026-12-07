@@ -480,6 +480,67 @@ public class EntryImplTest extends AbstractCoreTest {
 	}
 
 	@Test
+	public void setGraph_keepsTheFileSizeWhenTheGraphOmitsIt() {
+		resourceEntry.setFileSize(4096L);
+		EntryImpl impl = (EntryImpl) resourceEntry;
+		Model body = resourceEntry.getGraph();
+		body.remove(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null);
+
+		resourceEntry.setGraph(body);
+
+		impl.load();
+		assertEquals(4096L, resourceEntry.getFileSize());
+	}
+
+	@Test
+	public void setGraph_keepsTheFileSizeWhenTheGraphChangesIt() {
+		resourceEntry.setFileSize(4096L);
+		EntryImpl impl = (EntryImpl) resourceEntry;
+		Model body = resourceEntry.getGraph();
+		body.remove(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null);
+		body.add(impl.getSesameResourceURI(), RepositoryProperties.fileSize, rm.getValueFactory().createLiteral(1L));
+
+		resourceEntry.setGraph(body);
+
+		impl.load();
+		assertEquals(4096L, resourceEntry.getFileSize());
+		assertEquals(1,
+				resourceEntry.getGraph().filter(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null).size());
+	}
+
+	@Test
+	public void setGraph_doesNotSetAFileSizeOnAnEntryWithoutOne() {
+		EntryImpl impl = (EntryImpl) linkEntry;
+		Model body = linkEntry.getGraph();
+		body.add(impl.getSesameResourceURI(), RepositoryProperties.fileSize, rm.getValueFactory().createLiteral(4096L));
+
+		linkEntry.setGraph(body);
+
+		impl.load();
+		assertEquals(-1L, linkEntry.getFileSize());
+		assertFalse(linkEntry.getGraph().contains(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null));
+	}
+
+	@Test
+	public void setGraph_renamingTheResourceKeepsTheFileSize() {
+		EntryImpl named = (EntryImpl) context.createResource(null, GraphType.None, ResourceType.NamedResource, null);
+		named.setFileSize(4096L);
+		IRI oldResourceIRI = named.getSesameResourceURI();
+		IRI newResourceIRI = rm.getValueFactory().createIRI("http://example.com/concepts/sized");
+		// what a client PUTs back: the GET body with only es:resource changed
+		Model body = named.getGraph();
+		body.remove(named.getSesameEntryURI(), RepositoryProperties.resource, oldResourceIRI);
+		body.add(named.getSesameEntryURI(), RepositoryProperties.resource, newResourceIRI);
+		body.remove(oldResourceIRI, RepositoryProperties.fileSize, null);
+
+		named.setGraph(body);
+
+		named.load();
+		assertEquals(4096L, named.getFileSize());
+		assertFalse(named.getGraph().contains(oldResourceIRI, RepositoryProperties.fileSize, null));
+	}
+
+	@Test
 	public void fileSizeIsNegativeOneWhenNeverSet() {
 		// An entry with no fileSize statement must report -1 after reload rather
 		// than throwing on the absent statement.

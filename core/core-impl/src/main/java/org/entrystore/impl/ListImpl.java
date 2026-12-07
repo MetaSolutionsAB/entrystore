@@ -449,14 +449,17 @@ public class ListImpl extends RDFResource implements List {
 	}
 
 	/**
-	 * Copies the source's data file, if it has one, into the copy, charged against the copy's context quota. Reading
-	 * the data needs ReadResource on the source, so a source without data is not checked.
+	 * Copies the source's data file, if it has one, into the copy, charged against the copy's context quota, and
+	 * records the size of the copied file, which the copied entry graph cannot set. Reading the data needs
+	 * ReadResource on the source, so a source without data is not checked.
 	 */
 	private static void copyData(EntryImpl source, EntryImpl copy) throws QuotaException, IOException {
 		if (source.getResource() instanceof DataImpl sourceData && sourceData.hasFile()) {
 			File data = sourceData.getDataFile();
 			if (data != null) {
-				((DataImpl) copy.getResource()).useData(data);
+				DataImpl copyData = (DataImpl) copy.getResource();
+				copyData.useData(data);
+				copy.setFileSize(copyData.getDataFile().length());
 			}
 		}
 	}
