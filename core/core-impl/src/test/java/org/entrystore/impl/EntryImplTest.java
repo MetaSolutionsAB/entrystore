@@ -509,6 +509,43 @@ public class EntryImplTest extends AbstractCoreTest {
 	}
 
 	@Test
+	public void setGraph_keepsAFileSizeOfZero() {
+		resourceEntry.setFileSize(0L);
+		EntryImpl impl = (EntryImpl) resourceEntry;
+		Model body = resourceEntry.getGraph();
+		body.remove(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null);
+		body.add(impl.getSesameResourceURI(), RepositoryProperties.fileSize, rm.getValueFactory().createLiteral(1L));
+
+		resourceEntry.setGraph(body);
+
+		impl.load();
+		assertEquals(0L, resourceEntry.getFileSize());
+		Model graph = resourceEntry.getGraph();
+		assertEquals(1, graph.filter(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null).size());
+	}
+
+	// Only the size of the entry's own resource is protected.
+	@Test
+	public void setGraph_keepsAFileSizeOnAnotherSubject() {
+		resourceEntry.setFileSize(4096L);
+		EntryImpl impl = (EntryImpl) resourceEntry;
+		ValueFactory vf = rm.getValueFactory();
+		IRI otherFile = vf.createIRI("http://example.com/other-file");
+		Model body = resourceEntry.getGraph();
+		body.remove(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null);
+		body.add(impl.getSesameResourceURI(), RepositoryProperties.fileSize, vf.createLiteral(1L));
+		body.add(otherFile, RepositoryProperties.fileSize, vf.createLiteral(7L));
+
+		resourceEntry.setGraph(body);
+
+		impl.load();
+		assertEquals(4096L, resourceEntry.getFileSize());
+		Model graph = resourceEntry.getGraph();
+		assertEquals(1, graph.filter(impl.getSesameResourceURI(), RepositoryProperties.fileSize, null).size());
+		assertTrue(graph.contains(otherFile, RepositoryProperties.fileSize, vf.createLiteral(7L)));
+	}
+
+	@Test
 	public void setGraph_doesNotSetAFileSizeOnAnEntryWithoutOne() {
 		EntryImpl impl = (EntryImpl) linkEntry;
 		Model body = linkEntry.getGraph();
@@ -538,6 +575,54 @@ public class EntryImplTest extends AbstractCoreTest {
 		named.load();
 		assertEquals(4096L, named.getFileSize());
 		assertFalse(named.getGraph().contains(oldResourceIRI, RepositoryProperties.fileSize, null));
+	}
+
+	@Test
+	public void setGraph_renamingTheResourceIgnoresASubmittedFileSize() {
+		EntryImpl named = (EntryImpl) context.createResource(null, GraphType.None, ResourceType.NamedResource, null);
+		named.setFileSize(4096L);
+		ValueFactory vf = rm.getValueFactory();
+		IRI oldResourceIRI = named.getSesameResourceURI();
+		IRI newResourceIRI = vf.createIRI("http://example.com/concepts/resized");
+		// the GET body with es:resource changed and another size, still on the old resource URI
+		Model body = named.getGraph();
+		body.remove(named.getSesameEntryURI(), RepositoryProperties.resource, oldResourceIRI);
+		body.add(named.getSesameEntryURI(), RepositoryProperties.resource, newResourceIRI);
+		body.remove(oldResourceIRI, RepositoryProperties.fileSize, null);
+		body.add(oldResourceIRI, RepositoryProperties.fileSize, vf.createLiteral(1L));
+
+		named.setGraph(body);
+
+		named.load();
+		assertEquals(4096L, named.getFileSize());
+		Model graph = named.getGraph();
+		assertEquals(Set.of(vf.createLiteral(4096L)),
+				graph.filter(newResourceIRI, RepositoryProperties.fileSize, null).objects());
+		assertFalse(graph.contains(oldResourceIRI, RepositoryProperties.fileSize, null));
+	}
+
+	@Test
+	public void setGraph_renamingWithTheBodyEntrystoreJsSendsIgnoresASubmittedFileSize() {
+		EntryImpl named = (EntryImpl) context.createResource(null, GraphType.None, ResourceType.NamedResource, null);
+		named.setFileSize(4096L);
+		ValueFactory vf = rm.getValueFactory();
+		IRI oldResourceIRI = named.getSesameResourceURI();
+		IRI newResourceIRI = vf.createIRI("http://example.com/concepts/resized-by-entrystore-js");
+		// EntryInfo.setResourceURI moves the old URI's statements to the new subject; the size is changed on top
+		Model body = ModelUtil.replaceSubject(named.getGraph(), oldResourceIRI, newResourceIRI);
+		body.remove(named.getSesameEntryURI(), RepositoryProperties.resource, oldResourceIRI);
+		body.add(named.getSesameEntryURI(), RepositoryProperties.resource, newResourceIRI);
+		body.remove(newResourceIRI, RepositoryProperties.fileSize, null);
+		body.add(newResourceIRI, RepositoryProperties.fileSize, vf.createLiteral(1L));
+
+		named.setGraph(body);
+
+		named.load();
+		assertEquals(4096L, named.getFileSize());
+		Model graph = named.getGraph();
+		assertEquals(Set.of(vf.createLiteral(4096L)),
+				graph.filter(newResourceIRI, RepositoryProperties.fileSize, null).objects());
+		assertFalse(graph.contains(oldResourceIRI, RepositoryProperties.fileSize, null));
 	}
 
 	@Test
