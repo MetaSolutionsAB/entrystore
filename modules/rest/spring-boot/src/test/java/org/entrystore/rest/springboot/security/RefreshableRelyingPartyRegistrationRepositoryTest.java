@@ -182,7 +182,7 @@ class RefreshableRelyingPartyRegistrationRepositoryTest {
 				new Saml2RelyingPartyProperties(), enabledSamlConfig(), nanos::get);
 
 		var ex = assertThrows(IllegalStateException.class, repo::initialize);
-		assertTrue(ex.getMessage().contains("no relying-party registrations"));
+		assertTrue(ex.getMessage().contains("no IdP is configured"), ex.getMessage());
 	}
 
 	@Test
@@ -193,8 +193,7 @@ class RefreshableRelyingPartyRegistrationRepositoryTest {
 
 		var ex = assertThrows(IllegalStateException.class, repo::initialize);
 		assertTrue(ex.getMessage().contains("[google, keycloak]"), ex.getMessage());
-		assertTrue(ex.getMessage().contains(
-				"spring.security.saml2.relyingparty.registration.<id>.assertingparty.metadata-uri"), ex.getMessage());
+		assertTrue(ex.getMessage().contains("set entrystore.auth.saml.idp.<id>.metadata.url"), ex.getMessage());
 	}
 
 	@Test
@@ -256,7 +255,7 @@ class RefreshableRelyingPartyRegistrationRepositoryTest {
 		var repo = new RefreshableRelyingPartyRegistrationRepository(properties, enabledSamlConfig(), nanos::get);
 
 		var ex = assertThrows(IllegalStateException.class, repo::initialize);
-		assertTrue(ex.getMessage().contains("metadata-uri"));
+		assertTrue(ex.getMessage().contains("entrystore.auth.saml.idp.keycloak.metadata.url"), ex.getMessage());
 	}
 
 	// A local metadata file is configuration, not a remote IdP that may be down: a missing one fails startup.

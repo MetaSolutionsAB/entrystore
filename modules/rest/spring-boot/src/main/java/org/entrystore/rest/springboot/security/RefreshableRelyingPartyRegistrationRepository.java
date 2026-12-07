@@ -127,7 +127,8 @@ public class RefreshableRelyingPartyRegistrationRepository implements IterableRe
 		registrations.forEach((id, registration) -> {
 			String metadataUri = registration.getAssertingparty().getMetadataUri();
 			if (!StringUtils.hasText(metadataUri)) {
-				throw new IllegalStateException("Missing assertingparty.metadata-uri for SAML registration '" + id + "'");
+				throw new IllegalStateException("SAML IdP '" + id + "' has no metadata URL: set "
+						+ "entrystore.auth.saml.idp." + id + ".metadata.url");
 			}
 			warnOnUnsupportedStaticCredentials(id, registration);
 			long maxAge = maxAgeSeconds(id);
@@ -257,13 +258,12 @@ public class RefreshableRelyingPartyRegistrationRepository implements IterableRe
 		if (StringUtils.hasText(samlConfiguration.defaultIdp())) {
 			idpIds.add(samlConfiguration.defaultIdp());
 		}
-		String message = "SAML is enabled but no relying-party registrations are configured "
-				+ "(spring.security.saml2.relyingparty.registration.*).";
+		String message = "SAML is enabled but no IdP is configured (entrystore.auth.saml.idp.<id>.metadata.url).";
 		if (idpIds.isEmpty()) {
 			return message;
 		}
 		return message + " entrystore.auth.saml.* refers to the IdP ids " + idpIds + "; set "
-				+ "spring.security.saml2.relyingparty.registration.<id>.assertingparty.metadata-uri for each of them.";
+				+ "entrystore.auth.saml.idp.<id>.metadata.url for each of them.";
 	}
 
 	/**

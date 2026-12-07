@@ -23,8 +23,8 @@ import spock.lang.Stepwise
 import static java.net.HttpURLConnection.HTTP_OK
 
 /**
- * A SAML login with an unchanged EntryStore 5.x multi-IdP configuration: the 5.x keys are translated at
- * startup (LegacyPropertyTranslator), and the IdP posts its response to the 5.x assertion consumer service
+ * A SAML login with an unchanged EntryStore 5.x multi-IdP configuration: the registration is derived from
+ * the 5.x keys at startup (SsoRegistrationProperties), and the IdP posts its response to the 5.x assertion consumer service
  * URL (/auth/saml?idp=keycloak) rather than to Spring's /login/saml2/sso/{registrationId}.
  */
 // Zzz prefix sorts this class after all shared-app ITs under Failsafe's alphabetical runOrder.

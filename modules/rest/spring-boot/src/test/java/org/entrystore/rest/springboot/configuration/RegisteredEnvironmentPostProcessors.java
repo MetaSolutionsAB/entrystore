@@ -18,6 +18,7 @@ package org.entrystore.rest.springboot.configuration;
 
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.logging.DeferredLogFactory;
+import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.core.io.support.SpringFactoriesLoader;
 
 import java.util.ArrayList;
@@ -35,11 +36,17 @@ final class RegisteredEnvironmentPostProcessors {
 	}
 
 	static List<EnvironmentPostProcessor> load() {
-		DeferredLogFactory logFactory = _ -> new RecordingLog(new ArrayList<>());
-		return SpringFactoriesLoader.forDefaultResourceLocation(RegisteredEnvironmentPostProcessors.class.getClassLoader())
+		return load(_ -> new RecordingLog(new ArrayList<>()));
+	}
+
+	/** The registered processors in the order Boot runs them, logging through {@code logFactory}. */
+	static List<EnvironmentPostProcessor> load(DeferredLogFactory logFactory) {
+		List<EnvironmentPostProcessor> processors = SpringFactoriesLoader.forDefaultResourceLocation(RegisteredEnvironmentPostProcessors.class.getClassLoader())
 				.load(EnvironmentPostProcessor.class,
 						SpringFactoriesLoader.ArgumentResolver.of(DeferredLogFactory.class, logFactory),
 						// Boot's own EnvironmentPostProcessors need constructor args not supplied here; skip them.
 						(factoryType, factoryImplementationName, failure) -> { });
+		AnnotationAwareOrderComparator.sort(processors);
+		return processors;
 	}
 }

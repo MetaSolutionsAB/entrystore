@@ -57,6 +57,18 @@ class SamlCustomConfigurationTest {
 		assertRejected("idp.acme.metadata.max-age", "30", "at least");
 	}
 
+	// Routing is configured by domains, user-auto-provisioning and metadata.max-age only.
+	@Test
+	void idpWithProtocolKeysOnly_getsNoRoutingEntry() {
+		var config = bind(Map.of(
+				"entrystore.auth.saml.enabled", "true",
+				"entrystore.auth.saml.idp.acme.metadata.url", "https://idp.example.org/metadata",
+				"entrystore.auth.saml.idp.acme.relying-party-id", "urn:example:sp",
+				"entrystore.auth.saml.idp.acme.redirect-method", "post"));
+
+		assertTrue(config.idp().isEmpty(), String.valueOf(config.idp()));
+	}
+
 	// Config-side case variance: domains must be lowercased at binding, because the routing lookup
 	// (SamlAuthService.findIdpIdForDomain) compares against a case-folded request domain — an
 	// uppercase entry would otherwise silently misroute to the wildcard IdP (mirrors
